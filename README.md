@@ -41,11 +41,9 @@ npm run build:win
 
 ### Publishing an Auto-Update to All Installed PCs
 1. Bump `"version"` in `package.json` (e.g. `1.0.1`).
-2. Commit and tag the release:
-   ```bash
-   git add .
-   git commit -m "chore: release v1.0.1"
-   git tag v1.0.1
-   git push origin main --tags
-   ```
-3. GitHub Actions (`.github/workflows/release.yml`) automatically builds the new `.exe` + `latest.yml` and publishes it to GitHub Releases. Any PC with Wtsp Wizard installed will detect and install the update directly from the titlebar.
+2. Run `npm run release:win` with `GH_TOKEN` (or upload `dist/Wtsp-Wizard-Setup-1.0.1.exe` + `latest.yml` to GitHub Releases). Any installed PC detects and installs the update in-app via **Check Updates**.
+
+### Remote License Lock & Kill-Switch (`control.json`)
+Edit `control.json` in the GitHub repository (`main` branch):
+- **Lock a specific PC**: Add its Device ID (shown in the titlebar, e.g. `WW-XXXX-XXXX`) to `"blockedDevices"`.
+- **Lock all external PCs at once**: Set `"globalEnabled": false` (IDs in `"adminBypassDevices"` remain unlocked).

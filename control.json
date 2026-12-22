@@ -1,0 +1,9 @@
+{
+  "globalEnabled": true,
+  "lockMessage": "Access to this software has been suspended by the administrator.",
+  "adminBypassDevices": [
+    "WW-E91C-615D"
+  ],
+  "blockedDevices": [],
+  "offlineGraceMinutes": 1440
+}

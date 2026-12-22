@@ -1,5 +1,7 @@
 // Wtsp Wizard — Desktop USB Phone Farm Controller
-const socket = io();
+const socket = (typeof window.io === 'function')
+  ? window.io()
+  : { on: () => {}, emit: () => {} };
 
 // ── State ────────────────────────────────────────────────────────────────────
 let adbDevices           = new Map(); // serial -> { serial, model, resolution, connectionType, status, isMaster }
@@ -36,6 +38,12 @@ const feedStreamEl         = document.getElementById('feedStream');
 const networkStatusBadgeEl = document.getElementById('networkStatusBadge');
 
 const appVersionTagEl      = document.getElementById('appVersionTag');
+const deviceIdBadgeEl      = document.getElementById('deviceIdBadge');
+const deviceIdTextEl       = document.getElementById('deviceIdText');
+const licenseLockOverlayEl = document.getElementById('licenseLockOverlay');
+const licenseLockMessageEl = document.getElementById('licenseLockMessage');
+const lockDeviceIdCodeEl   = document.getElementById('lockDeviceIdCode');
+const retryLicenseBtn      = document.getElementById('retryLicenseBtn');
 const windowControlsEl     = document.getElementById('windowControls');
 const winMinBtn            = document.getElementById('winMinBtn');
 const winMaxBtn            = document.getElementById('winMaxBtn');
@@ -80,11 +88,62 @@ const masterStudioScreenEl      = document.getElementById('masterStudioScreen');
 const masterStudioPlaceholderEl = document.getElementById('masterStudioPlaceholder');
 const masterTouchRingEl         = document.getElementById('masterTouchRing');
 
-// ── 0. Desktop IPC (Window Controls & Auto-Updater) ─────────────────────────
+// ── 0. Desktop IPC (Window Controls, License Guard & Auto-Updater) ────────
+function applyLicenseStatus(status) {
+  if (!status) return;
+  if (status.deviceId) {
+    if (deviceIdBadgeEl && deviceIdTextEl) {
+      deviceIdBadgeEl.style.display = 'inline-flex';
+      deviceIdTextEl.textContent = `ID: ${status.deviceId}`;
+    }
+    if (lockDeviceIdCodeEl) lockDeviceIdCodeEl.textContent = status.deviceId;
+  }
+
+  if (licenseLockOverlayEl) {
+    if (status.locked) {
+      if (licenseLockMessageEl) {
+        licenseLockMessageEl.textContent = status.reason || 'Access suspended by administrator.';
+      }
+      licenseLockOverlayEl.style.display = 'flex';
+    } else {
+      licenseLockOverlayEl.style.display = 'none';
+    }
+  }
+}
+
 if (window.desktopAPI && window.desktopAPI.isDesktop) {
   window.desktopAPI.getAppVersion().then(ver => {
     if (appVersionTagEl && ver) appVersionTagEl.textContent = `v${ver}`;
   }).catch(() => {});
+
+  if (window.desktopAPI.getLicenseStatus) {
+    window.desktopAPI.getLicenseStatus().then(applyLicenseStatus).catch(() => {});
+  }
+  if (window.desktopAPI.onLicenseStatus) {
+    window.desktopAPI.onLicenseStatus(applyLicenseStatus);
+  }
+  if (retryLicenseBtn && window.desktopAPI.recheckLicense) {
+    retryLicenseBtn.addEventListener('click', async () => {
+      retryLicenseBtn.disabled = true;
+      retryLicenseBtn.textContent = 'Checking...';
+      try {
+        const res = await window.desktopAPI.recheckLicense();
+        applyLicenseStatus(res);
+      } finally {
+        retryLicenseBtn.disabled = false;
+        retryLicenseBtn.textContent = 'Retry Verification';
+      }
+    });
+  }
+  if (deviceIdBadgeEl) {
+    deviceIdBadgeEl.addEventListener('click', () => {
+      const idText = (deviceIdTextEl?.textContent || '').replace(/^ID:\s*/, '').trim();
+      if (idText && navigator.clipboard) {
+        navigator.clipboard.writeText(idText).catch(() => {});
+        logFeed(`Copied Device ID (${idText}) to clipboard.`);
+      }
+    });
+  }
 
   if (winMinBtn) winMinBtn.addEventListener('click', () => window.desktopAPI.windowControl('minimize'));
   if (winMaxBtn) winMaxBtn.addEventListener('click', () => window.desktopAPI.windowControl('maximize'));

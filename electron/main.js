@@ -3,13 +3,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import updaterPkg from 'electron-updater';
 import { createStudioServer } from '../src/server/app.js';
+import { LicenseGuard } from '../src/core/LicenseGuard.js';
 
 const { autoUpdater } = updaterPkg;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PUBLIC_INDEX = path.join(__dirname, '..', 'src', 'public', 'index.html');
 
 let mainWindow = null;
 let studioServer = null;
+let licenseGuard = null;
+let activeServerPort = null;
 
 // Enforce single desktop instance
 const gotLock = app.requestSingleInstanceLock();
@@ -27,6 +31,50 @@ if (!gotLock) {
 function sendUpdateStatus(payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function sendLicenseStatus(status) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('license:status', status);
+  }
+}
+
+async function ensureServerStarted() {
+  if (studioServer) return activeServerPort;
+  studioServer = createStudioServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataRoot: app.getPath('userData')
+  });
+  activeServerPort = await studioServer.start();
+  return activeServerPort;
+}
+
+async function stopStudioServer() {
+  if (!studioServer) return;
+  const srv = studioServer;
+  studioServer = null;
+  activeServerPort = null;
+  await srv.stop().catch(() => {});
+}
+
+async function enforceLicenseState(status) {
+  sendLicenseStatus(status);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  if (status.locked) {
+    if (studioServer) {
+      await stopStudioServer();
+      await mainWindow.loadFile(PUBLIC_INDEX);
+      sendLicenseStatus(status);
+    }
+  } else {
+    if (!studioServer) {
+      const port = await ensureServerStarted();
+      await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+      sendLicenseStatus(status);
+    }
   }
 }
 
@@ -77,13 +125,12 @@ function configureAutoUpdater() {
 async function createDesktopWindow() {
   Menu.setApplicationMenu(null);
 
-  studioServer = createStudioServer({
-    port: 0, // Dynamic free loopback port so desktop app never hits EADDRINUSE
-    host: '127.0.0.1',
-    dataRoot: app.getPath('userData')
+  licenseGuard = new LicenseGuard({
+    dataRoot: app.getPath('userData'),
+    pollIntervalMs: 45000
   });
 
-  const activePort = await studioServer.start();
+  const initialLicense = await licenseGuard.checkNow();
 
   mainWindow = new BrowserWindow({
     width: 1380,
@@ -104,7 +151,8 @@ async function createDesktopWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
-    if (app.isPackaged) {
+    sendLicenseStatus(licenseGuard.getStatus());
+    if (app.isPackaged && !licenseGuard.getStatus().locked) {
       setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 3000);
     }
   });
@@ -114,11 +162,28 @@ async function createDesktopWindow() {
     return { action: 'deny' };
   });
 
-  await mainWindow.loadURL(`http://127.0.0.1:${activePort}`);
+  if (initialLicense.locked) {
+    await mainWindow.loadFile(PUBLIC_INDEX);
+  } else {
+    const port = await ensureServerStarted();
+    await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+  }
+
+  licenseGuard.on('status', (status) => {
+    enforceLicenseState(status).catch(() => {});
+  });
+  licenseGuard.startPolling();
 }
 
 // IPC Handlers
 ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('license:get-status', () => (licenseGuard ? licenseGuard.getStatus() : { locked: false, deviceId: 'LOCAL' }));
+ipcMain.handle('license:recheck', async () => {
+  if (!licenseGuard) return { locked: false, deviceId: 'LOCAL' };
+  const status = await licenseGuard.checkNow();
+  await enforceLicenseState(status);
+  return status;
+});
 
 ipcMain.on('window:control', (_event, action) => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -146,7 +211,8 @@ ipcMain.handle('updater:download', async () => {
 ipcMain.handle('updater:install', () => {
   if (!app.isPackaged) return;
   setImmediate(async () => {
-    if (studioServer) await studioServer.stop().catch(() => {});
+    if (licenseGuard) licenseGuard.stopPolling();
+    await stopStudioServer();
     autoUpdater.quitAndInstall(false, true);
   });
 });
@@ -160,9 +226,10 @@ let isQuitting = false;
 app.on('before-quit', async (e) => {
   if (isQuitting) return;
   isQuitting = true;
+  if (licenseGuard) licenseGuard.stopPolling();
   if (studioServer) {
     e.preventDefault();
-    await studioServer.stop().catch(() => {});
+    await stopStudioServer();
     app.quit();
   }
 });

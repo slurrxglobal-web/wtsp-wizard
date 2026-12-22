@@ -11,5 +11,12 @@ contextBridge.exposeInMainWorld('desktopAPI', {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('updater:status', handler);
     return () => ipcRenderer.removeListener('updater:status', handler);
+  },
+  getLicenseStatus: () => ipcRenderer.invoke('license:get-status'),
+  recheckLicense: () => ipcRenderer.invoke('license:recheck'),
+  onLicenseStatus: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('license:status', handler);
+    return () => ipcRenderer.removeListener('license:status', handler);
   }
 });
