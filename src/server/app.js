@@ -65,6 +65,7 @@ app.get('/api/health', (req, res) => {
     adbCount: adbBridge.getAllDevices().length,
     puppetCount: puppeteerFleet.getAllSessions().length,
     ffmpeg: adbBridge.hasFfmpeg,
+    scrcpy: adbBridge.hasScrcpy,
     adbBinary: adbBridge.adbExe
   });
 });
@@ -329,6 +330,14 @@ app.post('/api/actions/react', async (req, res) => {
 app.get('*', (req, res) => {
   res.sendFile(path.join(publicDir, 'index.html'));
 });
+
+// Graceful shutdown for scrcpy streams & ADB port forwards
+function shutdownGracefully() {
+  adbBridge.destroy();
+  process.exit(0);
+}
+process.on('SIGINT', shutdownGracefully);
+process.on('SIGTERM', shutdownGracefully);
 
 // Start Server
 server.listen(PORT, async () => {

@@ -47,7 +47,7 @@ test('AdbFleetBridge.parseDeviceLines parses 20 USB/TCP phones and ignores offli
 });
 
 test('AdbFleetBridge manages 20 USB phones, mirrors actions, and enforces bounded concurrency', async () => {
-  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true });
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
   const calls = [];
   let maxConcurrentScreenshots = 0;
   let activeScreenshots = 0;

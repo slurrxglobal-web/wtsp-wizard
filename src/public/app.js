@@ -1133,25 +1133,39 @@ socket.on('adb_connect_result', (res) => {
   if (res.success && wifiConnectInputEl) wifiConnectInputEl.value = '';
 });
 
+const pendingAdbFrames = new Map();
+let adbFrameRafPending = false;
+
 socket.on('adb_screenshot', ({ serial, screenshot }) => {
   lastAdbScreenshots.set(serial, screenshot);
-  const img = document.getElementById(`adb-screen-${serial}`);
-  const placeholder = document.getElementById(`adb-placeholder-${serial}`);
+  pendingAdbFrames.set(serial, screenshot);
 
-  if (img) {
-    img.src = screenshot;
-    img.style.display = 'block';
-    if (placeholder) placeholder.style.display = 'none';
-  }
+  if (!adbFrameRafPending) {
+    adbFrameRafPending = true;
+    requestAnimationFrame(() => {
+      adbFrameRafPending = false;
+      for (const [s, frame] of pendingAdbFrames) {
+        const img = document.getElementById(`adb-screen-${s}`);
+        const placeholder = document.getElementById(`adb-placeholder-${s}`);
 
-  if (serial === masterAdbSerial && currentFleetMode === 'android') {
-    if (masterStudioScreenEl) {
-      masterStudioScreenEl.src = screenshot;
-      masterStudioScreenEl.style.display = 'block';
-    }
-    if (masterStudioPlaceholderEl) {
-      masterStudioPlaceholderEl.style.display = 'none';
-    }
+        if (img) {
+          img.src = frame;
+          img.style.display = 'block';
+          if (placeholder) placeholder.style.display = 'none';
+        }
+
+        if (s === masterAdbSerial && currentFleetMode === 'android') {
+          if (masterStudioScreenEl) {
+            masterStudioScreenEl.src = frame;
+            masterStudioScreenEl.style.display = 'block';
+          }
+          if (masterStudioPlaceholderEl) {
+            masterStudioPlaceholderEl.style.display = 'none';
+          }
+        }
+      }
+      pendingAdbFrames.clear();
+    });
   }
 });
 

@@ -4,12 +4,14 @@ import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
 import { AntiBanGuard } from './AntiBanGuard.js';
+import { ScrcpyDeviceStream } from './ScrcpyStream.js';
 
 const execAsync = promisify(exec);
 
 // Standard emulator ADB ports: BlueStacks (5555, 5565...), LDPlayer, Nox
 const COMMON_EMULATOR_PORTS = [5555, 5565, 5575, 5585, 5595, 5605, 5615, 5625, 62001, 21503];
 const MAX_CONCURRENT_CAPTURES = 6;
+const SCRCPY_BASE_PORT = 27200;
 
 /**
  * Runs async tasks over items with a strict bounded worker pool.
@@ -42,6 +44,10 @@ export class AdbFleetBridge extends EventEmitter {
     this.activeCaptures = 0;
     this.captureWaiters = [];
     this.daemonStarted = false;
+    this.scrcpyStreams = new Map();
+    this.scrcpyRetryAfter = new Map(); // serial -> timestamp
+    this.nextScrcpyPort = SCRCPY_BASE_PORT;
+    this.hasScrcpy = !options.disableScrcpy && Boolean(ScrcpyDeviceStream.findServerBinary());
 
     if (!options.skipInit) {
       this._checkFfmpeg();
@@ -197,11 +203,17 @@ export class AdbFleetBridge extends EventEmitter {
       // Clean up disconnected devices
       for (const [serial] of this.devices) {
         if (!foundSerials.has(serial)) {
+          this._stopScrcpyStream(serial);
+          this.scrcpyRetryAfter.delete(serial);
           this.devices.delete(serial);
           changed = true;
           console.log(`[AdbFleetBridge] Device disconnected: ${serial}`);
           this.emit('device_disconnected', serial);
         }
+      }
+
+      if (forceEmit) {
+        this.scrcpyRetryAfter.clear();
       }
 
       // Auto-elect Master if none set
@@ -241,11 +253,20 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   setMaster(serial) {
-    if (this.devices.has(serial)) {
-      this.masterSerial = serial;
-      this.emit('master_changed', serial);
-      this.emit('devices_updated', this.getAllDevices());
-      console.log(`[AdbFleetBridge] Master Android device set to: ${serial}`);
+    if (!this.devices.has(serial) || this.masterSerial === serial) return;
+    const prevMaster = this.masterSerial;
+    this.masterSerial = serial;
+    this.emit('master_changed', serial);
+    this.emit('devices_updated', this.getAllDevices());
+    console.log(`[AdbFleetBridge] Master Android device set to: ${serial}`);
+
+    if (this.isStreaming && prevMaster !== serial && this.hasScrcpy && this.hasFfmpeg) {
+      if (prevMaster && this.devices.has(prevMaster)) {
+        this._stopScrcpyStream(prevMaster);
+        this._startScrcpyStream(prevMaster);
+      }
+      this._stopScrcpyStream(serial);
+      this._startScrcpyStream(serial);
     }
   }
 
@@ -609,7 +630,8 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   /**
-   * Debounced bounded screen capture following a tap/key/text event
+   * Debounced bounded screen capture following a tap/key/text event.
+   * Skips devices already streaming via scrcpy-server.
    */
   schedulePostActionCapture(primarySerial) {
     if (this.postActionTimer) {
@@ -617,8 +639,10 @@ export class AdbFleetBridge extends EventEmitter {
     }
     this.postActionTimer = setTimeout(async () => {
       this.postActionTimer = null;
-      const serials = Array.from(this.devices.keys());
-      if (primarySerial && this.devices.has(primarySerial)) {
+      const serials = Array.from(this.devices.keys()).filter(s => !this._isScrcpyActive(s));
+      if (serials.length === 0) return;
+
+      if (primarySerial && serials.includes(primarySerial)) {
         const frame = await this.captureScreenshot(primarySerial);
         if (frame) this.emit('screenshot', { serial: primarySerial, screenshot: frame });
       }
@@ -630,8 +654,55 @@ export class AdbFleetBridge extends EventEmitter {
     }, 140);
   }
 
+  _isScrcpyActive(serial) {
+    const stream = this.scrcpyStreams.get(serial);
+    return Boolean(stream && !stream.stopped && stream.frameCount > 0);
+  }
+
+  _startScrcpyStream(serial) {
+    if (!this.hasScrcpy || !this.hasFfmpeg) return;
+    const retryAt = this.scrcpyRetryAfter.get(serial) || 0;
+    if (this.scrcpyStreams.has(serial) || Date.now() < retryAt) return;
+
+    const port = this.nextScrcpyPort++;
+    const isMaster = (serial === this.masterSerial);
+    const stream = new ScrcpyDeviceStream({
+      adbExe: this.adbExe,
+      serial,
+      port,
+      isMaster
+    });
+
+    this.scrcpyStreams.set(serial, stream);
+
+    stream.on('frame', (dataUrl) => {
+      this.emit('screenshot', { serial, screenshot: dataUrl });
+    });
+
+    stream.on('error', (err) => {
+      console.log(`[AdbFleetBridge] Scrcpy fallback for ${serial}: ${err.message}`);
+      this.scrcpyStreams.delete(serial);
+      this.scrcpyRetryAfter.set(serial, Date.now() + 15000);
+    });
+
+    stream.start().catch((err) => {
+      console.log(`[AdbFleetBridge] Scrcpy start failed for ${serial}: ${err.message}`);
+      this.scrcpyStreams.delete(serial);
+      this.scrcpyRetryAfter.set(serial, Date.now() + 15000);
+    });
+  }
+
+  _stopScrcpyStream(serial) {
+    const stream = this.scrcpyStreams.get(serial);
+    if (stream) {
+      stream.stop();
+      this.scrcpyStreams.delete(serial);
+    }
+  }
+
   /**
-   * Starts background streaming of live screens to connected clients
+   * Starts background streaming of live screens to connected clients.
+   * Uses scrcpy-server (15-20 FPS H264->MJPEG) when available, with screencap fallback.
    */
   startStreaming(intervalMs = 900) {
     if (this.isStreaming) return;
@@ -643,11 +714,22 @@ export class AdbFleetBridge extends EventEmitter {
       this.isPolling = true;
       try {
         tick++;
-        const entries = Array.from(this.devices.keys()).filter((serial) => {
+        const allSerials = Array.from(this.devices.keys());
+
+        if (this.hasScrcpy && this.hasFfmpeg) {
+          for (const serial of allSerials) {
+            const retryAt = this.scrcpyRetryAfter.get(serial) || 0;
+            if (!this.scrcpyStreams.has(serial) && Date.now() >= retryAt) {
+              this._startScrcpyStream(serial);
+            }
+          }
+        }
+
+        const entries = allSerials.filter((serial) => {
+          if (this._isScrcpyActive(serial)) return false;
           return serial === this.masterSerial || tick % 2 === 0;
         });
 
-        // Always prioritize Master first
         entries.sort((a, b) => (a === this.masterSerial ? -1 : b === this.masterSerial ? 1 : 0));
 
         await runWithConcurrency(entries, MAX_CONCURRENT_CAPTURES, async (serial) => {
@@ -669,6 +751,9 @@ export class AdbFleetBridge extends EventEmitter {
     if (this.streamInterval) {
       clearInterval(this.streamInterval);
       this.streamInterval = null;
+    }
+    for (const serial of Array.from(this.scrcpyStreams.keys())) {
+      this._stopScrcpyStream(serial);
     }
     this.isStreaming = false;
   }
