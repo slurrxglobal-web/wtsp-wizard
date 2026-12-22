@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="midnight">
+<html lang="en" data-theme="obsidian">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Wtsp Wizard — Studio Controller</title>
+  <title>Wtsp Wizard — USB Phone Farm</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -18,14 +18,14 @@
       <div class="brand-title-wrap">
         <h1 class="brand-title">Wtsp Wizard</h1>
         <span class="brand-divider">/</span>
-        <span class="brand-env">Fleet Studio</span>
+        <span class="brand-env">USB Phone Farm</span>
       </div>
     </div>
 
     <!-- Live Telemetry Counts -->
     <div class="nav-metrics">
       <div class="metric-item">
-        <span class="metric-label">DEVICES</span>
+        <span class="metric-label">PHONES</span>
         <span id="totalUnitsCount" class="metric-val">0</span>
       </div>
       <div class="metric-divider"></div>
@@ -35,108 +35,58 @@
       </div>
       <div class="metric-divider"></div>
       <div class="metric-item">
-        <span class="metric-label">NETWORK</span>
-        <span class="metric-val status-online">Connected</span>
+        <span class="metric-label">STATUS</span>
+        <span id="networkStatusBadge" class="metric-val status-online">Connected</span>
       </div>
     </div>
 
-    <!-- Controls & Theme Selector -->
+    <!-- Essential Phone Farm Actions -->
     <div class="nav-actions">
-      <!-- Fleet Mode Switcher -->
-      <div class="fleet-mode-tabs">
-        <button id="modeAndroidBtn" class="mode-tab-btn active" title="Switch to USB Android Phones / Emulators">
-          <span>📱 USB Android / Farm</span>
-          <span id="androidCountBadge" class="mode-tab-badge">0</span>
-        </button>
-        <button id="modePuppetBtn" class="mode-tab-btn" title="Switch to WhatsApp Web Fleet">
-          <span>🌐 WhatsApp Web</span>
-          <span id="puppetCountBadge" class="mode-tab-badge">0</span>
-        </button>
-      </div>
-
-      <!-- Android Specific Actions -->
-      <div id="androidHeaderActions" class="header-action-group" style="display: flex; gap: 6px;">
-        <button id="scanAdbBtn" class="btn btn-secondary" title="Scan & Connect USB Android Phones or Emulators">
-          🔍 Scan USB / ADB
-        </button>
-        <button id="wakeAdbBtn" class="btn btn-secondary" title="Wake all connected Android phone screens">
-          ☀️ Wake All
-        </button>
-        <button id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on all Android phones">
-          🚀 Open WhatsApp
-        </button>
-      </div>
-
-      <!-- Puppeteer Specific Actions -->
-      <div id="puppetHeaderActions" class="header-action-group" style="display: none; gap: 6px;">
-        <button id="cleanAllBtn" class="btn btn-secondary" title="Close all running WhatsApp sessions">Clean All</button>
-        <button id="addSingleUnitBtn" class="btn btn-secondary">+ Add Device</button>
-        <button id="addBatchUnitsBtn" class="btn btn-primary">+ Batch (5)</button>
-      </div>
-
-      <!-- Theme Switcher -->
-      <div class="theme-select-wrap">
-        <label for="themeSelector" class="sr-only">Theme</label>
-        <select id="themeSelector" class="theme-select" title="Color Scheme">
-          <option value="midnight">Midnight Slate</option>
-          <option value="obsidian">Obsidian Pitch</option>
-          <option value="zinc">Titanium Zinc</option>
-          <option value="emerald">Emerald Studio</option>
-        </select>
-      </div>
-
-      <button id="toggleConsoleBtn" class="btn btn-secondary">
-        <span>Console</span>
-        <kbd class="kbd-shortcut">Alt+C</kbd>
+      <button id="scanAdbBtn" class="btn btn-secondary" title="Scan USB Android phones">
+        🔍 Scan Phones
+      </button>
+      <button id="refreshFleetBtn" class="btn btn-secondary" title="Refresh & restart all phone streams if anything lags">
+        🔄 Refresh System
+      </button>
+      <button id="wakeAdbBtn" class="btn btn-secondary" title="Wake all phone screens">
+        ☀️ Wake All
+      </button>
+      <button id="homeAdbBtn" class="btn btn-secondary" title="Press Home on all phones">
+        🏠 Home All
+      </button>
+      <button id="launchWaBtn" class="btn btn-primary" title="Open WhatsApp on all connected phones">
+        🚀 Open All WhatsApp
       </button>
     </div>
   </header>
 
-  <!-- Central Command Console (Collapsible) -->
+  <!-- Targeted Message Broadcaster -->
   <section id="commandConsole" class="command-console">
-    <div class="console-top">
-      <div class="console-nav">
-        <span class="console-title-label">Fleet Broadcast Controller</span>
-      </div>
-      <div class="console-tools">
-        <button id="collapseConsoleBtn" class="btn-icon" title="Minimize Console">&minus;</button>
-      </div>
-    </div>
-
-    <div class="console-body">
-      <!-- Broadcast Controls -->
-      <div id="tab-broadcast" class="console-tab-pane active">
-        <div class="form-grid">
-          <div class="form-field flex-1">
-            <label for="targetRecipient">Target JID / Phone Number</label>
-            <input type="text" id="targetRecipient" placeholder="e.g. 919876543210 (Country code included)" class="input-base">
+    <div class="console-body" style="padding: 12px 20px;">
+      <div class="form-grid">
+        <div class="form-field flex-1">
+          <label for="targetRecipient">Target Number (with Country Code)</label>
+          <input type="text" id="targetRecipient" placeholder="e.g. 919876543210 (leave blank for open chat)" class="input-base">
+        </div>
+        <div class="form-field flex-2">
+          <div class="field-label-row">
+            <label for="broadcastMessage">Custom Message</label>
+            <span class="tag-spintax">{Hi|Hello|Hey} Spintax + Auto-Send</span>
           </div>
-          <div class="form-field flex-2">
-            <div class="field-label-row">
-              <label for="broadcastMessage">Message Template</label>
-              <span class="tag-spintax">{Hello|Hi|Hey} Spintax Enabled</span>
-            </div>
-            <input type="text" id="broadcastMessage" placeholder="{Hello|Hi|Hey} team, this is a synchronized broadcast." class="input-base">
+          <input type="text" id="broadcastMessage" placeholder="Type message to send from all connected phones..." class="input-base">
+        </div>
+        <div class="form-field width-auto">
+          <label>Delay (s)</label>
+          <div class="range-inputs">
+            <input type="number" id="minJitter" value="1.0" step="0.5" min="0.5" class="input-base input-mini">
+            <span class="range-sep">&ndash;</span>
+            <input type="number" id="maxJitter" value="2.5" step="0.5" min="1.0" class="input-base input-mini">
           </div>
-          <div class="form-field width-auto">
-            <label>Delay Range (s)</label>
-            <div class="range-inputs">
-              <input type="number" id="minJitter" value="1.0" step="0.5" min="0.5" class="input-base input-mini">
-              <span class="range-sep">&ndash;</span>
-              <input type="number" id="maxJitter" value="2.5" step="0.5" min="1.0" class="input-base input-mini">
-            </div>
-          </div>
-          <div class="form-field width-auto flex-center">
-            <label class="checkbox-label">
-              <input type="checkbox" id="humanTypingCheck" checked>
-              <span>Typing Emulation</span>
-            </label>
-          </div>
-          <div class="form-field width-auto submit-cell">
-            <button id="fireBroadcastBtn" class="btn btn-action">
-              Dispatch to Fleet
-            </button>
-          </div>
+        </div>
+        <div class="form-field width-auto submit-cell">
+          <button id="fireBroadcastBtn" class="btn btn-action">
+            📤 Send from All Phones
+          </button>
         </div>
       </div>
     </div>
@@ -145,7 +95,7 @@
     <div class="console-feed">
       <span class="feed-badge">ACTIVITY</span>
       <div id="feedStream" class="feed-text">
-        System initialized. Ready for device fleet commands.
+        System ready. Connect USB phones and click Scan Phones.
       </div>
     </div>
   </section>
@@ -155,38 +105,34 @@
     <div class="main-bar">
       <div class="bar-title">
         <div class="title-with-filters">
-          <h2 id="mainFleetTitle">USB Android Phone Fleet</h2>
-          <span class="fleet-hint-pill" id="fleetHintText">Real USB Android &bull; Tap, Swipe &amp; Key Mirror &bull; Independent Mobile IPs</span>
+          <h2 id="mainFleetTitle">Connected Android Phones</h2>
+          <span class="fleet-hint-pill" id="fleetHintText">1080p Live Mirror &bull; Hand Touch &amp; Hold &bull; Independent SIM IPs</span>
         </div>
-        <span class="bar-count" id="activeFilterCount">0 Active Instances</span>
+        <span class="bar-count" id="activeFilterCount">0 Phones Online</span>
       </div>
       <div class="bar-tools">
-        <button id="toggleFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle real-time cursor mirroring across slave cards">
-          🎯 Follow Mouse: ON
+        <button id="toggleFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle cursor mirroring across slave cards">
+          👆 Follow Mouse: ON
         </button>
-        <button id="openMasterStudioBtn" class="btn btn-secondary btn-sm" title="Expand Master into big controller window" style="display:none;">
+        <button id="openMasterStudioBtn" class="btn btn-secondary btn-sm" title="Expand Master into big HD controller" style="display:none;">
           ⛶ Open Master Studio
         </button>
         <span id="fleetStatusText" class="status-indicator">STANDBY</span>
       </div>
     </div>
 
-    <!-- Android Quick Mirror & Wi-Fi ADB Toolbar -->
+    <!-- Quick Type Bar -->
     <div id="androidQuickBar" class="android-quick-bar">
       <div class="quick-bar-group flex-grow">
-        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Quick type text to ALL Android phones (e.g. search contact, paste URL, type reply)...">
-        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm" title="Type text on all connected phones">Type</button>
-        <button id="quickTypeEnterBtn" class="btn btn-action btn-sm" title="Type text and press Enter on all connected phones">Type + Enter ⏎</button>
-      </div>
-      <div class="quick-bar-group">
-        <input type="text" id="wifiConnectInput" class="input-base input-sm" style="width: 170px;" placeholder="Wi-Fi IP:5555 (Optional)">
-        <button id="wifiConnectBtn" class="btn btn-secondary btn-sm" title="Connect Android phone over Wi-Fi ADB">🔗 Connect IP</button>
+        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Quick type text into currently open screen on ALL phones...">
+        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm" title="Type text on all phones">Type</button>
+        <button id="quickTypeEnterBtn" class="btn btn-action btn-sm" title="Type text and press Enter on all phones">Type + ⏎</button>
       </div>
     </div>
 
-    <!-- High-Density Studio Grid with Drag & Drop -->
+    <!-- Phone Grid -->
     <div id="phoneFarmGrid" class="device-grid">
-      <!-- Device Cards dynamically rendered here -->
+      <!-- Phone Cards dynamically rendered here -->
     </div>
   </main>
 
@@ -196,14 +142,16 @@
       <div class="master-focus-header">
         <div class="focus-title-group">
           <div class="focus-badge">⭐ MASTER CONTROLLER</div>
-          <h3 id="masterFocusTitle">Master WhatsApp Studio</h3>
-          <span class="focus-sync-tag">⚡ Mirrored in real time to all slave instances</span>
+          <h3 id="masterFocusTitle">Master Phone Studio</h3>
+          <span class="focus-sync-tag">⚡ Mirrored live to all phones</span>
         </div>
         <div class="focus-header-actions">
-          <button id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle cursor mirroring">
-            🎯 Follow Mouse: ON
+          <button id="modalRefreshBtn" class="btn btn-secondary btn-sm" title="Refresh all phone streams">
+            🔄 Refresh
           </button>
-          <span class="focus-kbd-hint">Type anywhere to mirror keystrokes</span>
+          <button id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle cursor mirroring">
+            👆 Follow Mouse: ON
+          </button>
           <button id="closeMasterStudioBtn" class="btn-icon" title="Minimize Master Studio">&times;</button>
         </div>
       </div>
@@ -212,16 +160,16 @@
           <div class="master-ghost-cursor" id="masterModalGhostCursor"></div>
           <div class="touch-hold-ring" id="masterTouchRing"></div>
           <canvas id="masterStudioCanvas" class="master-stream-img" style="display:none;"></canvas>
-          <img id="masterStudioScreen" class="master-stream-img" src="" alt="Master WhatsApp Stream">
+          <img id="masterStudioScreen" class="master-stream-img" src="" alt="Master Phone Stream">
           <div id="masterStudioPlaceholder" class="master-stream-placeholder">
             <div class="unpaired-icon" style="font-size:36px;">📱</div>
-            <p style="font-weight:600; font-size:14px; margin-top:8px;">Connecting to Master Screen...</p>
-            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Live screen will appear shortly</p>
+            <p style="font-weight:600; font-size:14px; margin-top:8px;">Connecting to Master Phone...</p>
+            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Live HD stream will appear shortly</p>
           </div>
         </div>
       </div>
       <div id="modalQuickTypeBar" class="modal-quick-type">
-        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type/paste message or search query -> Send to ALL phones...">
+        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type/paste text -> Send to ALL phones...">
         <button id="modalQuickSendBtn" class="btn btn-secondary btn-sm">Type</button>
         <button id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type + ⏎</button>
       </div>
@@ -231,29 +179,6 @@
         <button class="android-nav-btn modal-adb-key" data-key="187" title="Recent Apps">■ Apps</button>
         <button class="android-nav-btn modal-adb-key" data-key="66" title="Enter">⏎ Enter</button>
         <button class="android-nav-btn modal-adb-key" data-key="224" title="Wake Screen">☀️ Wake</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- High-Precision QR Pairing Modal -->
-  <div id="phoneDetailModal" class="studio-modal-backdrop">
-    <div class="studio-modal-card">
-      <div class="modal-top">
-        <div class="modal-title-group">
-          <h3 id="modalDeviceLabel">Device Pairing</h3>
-          <p class="modal-desc">Scan with WhatsApp to register instance session</p>
-        </div>
-        <button id="closePhoneModalBtn" class="btn-icon">&times;</button>
-      </div>
-      <div class="modal-content">
-        <div class="qr-canvas-wrap">
-          <img id="modalQRImg" src="" alt="Pairing QR Code">
-        </div>
-        <ol class="pairing-instructions">
-          <li>Open WhatsApp on the device</li>
-          <li>Navigate to <strong>Linked Devices</strong> &gt; <strong>Link a Device</strong></li>
-          <li>Point camera at the code</li>
-        </ol>
       </div>
     </div>
   </div>

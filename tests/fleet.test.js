@@ -140,6 +140,28 @@ test('AdbFleetBridge.connectTcpDevice rejects malformed addresses', async () => 
   await assert.rejects(() => bridge.connectTcpDevice(''), /Invalid IP/);
 });
 
+test('AdbFleetBridge._tapWhatsAppSendButton locates Send bounds from uiautomator XML and resetAllStreams works', async () => {
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  const tapped = [];
+  bridge._runAdbArgs = async (args) => {
+    if (args[0] === 'devices') return Buffer.from('List of devices attached\nP1 device model:Pixel\n');
+    if (args.includes('wm')) return Buffer.from('Physical size: 1080x2400');
+    if (args.includes('uiautomator')) {
+      return Buffer.from('<hierarchy><node resource-id="com.whatsapp:id/send" bounds="[960,2100][1060,2200]" /></hierarchy>');
+    }
+    if (args.includes('tap')) tapped.push(args.slice(-2));
+    return Buffer.from('OK');
+  };
+
+  await bridge.scanDevices(false, false);
+  const found = await bridge._tapWhatsAppSendButton('P1');
+  assert.equal(found, true);
+  assert.deepEqual(tapped[0], ['1010', '2150']);
+
+  const refreshed = await bridge.resetAllStreams();
+  assert.equal(refreshed.length, 1);
+});
+
 test('SessionManager preserves puppeteer folder and blocks path traversal', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wtsp-test-'));
   const puppetDir = path.join(tmpDir, 'puppeteer');

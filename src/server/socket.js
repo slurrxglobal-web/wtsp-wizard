@@ -194,6 +194,13 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       }
     });
 
+    socket.on('adb_refresh', async () => {
+      if (adbBridge) {
+        const devices = await adbBridge.resetAllStreams();
+        socket.emit('adb_devices_update', devices);
+      }
+    });
+
     socket.on('adb_connect_tcp', async ({ address }) => {
       if (!adbBridge) return;
       try {

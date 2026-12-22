@@ -177,6 +177,16 @@ app.post('/api/adb/scan', async (req, res) => {
   }
 });
 
+// Hard refresh all ADB streams and shells
+app.post('/api/adb/refresh', async (req, res) => {
+  try {
+    const devices = await adbBridge.resetAllStreams();
+    res.json({ success: true, devices });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Mirror tap across all devices
 app.post('/api/adb/tap', async (req, res) => {
   try {

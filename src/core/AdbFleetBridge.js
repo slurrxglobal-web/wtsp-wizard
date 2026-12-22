@@ -557,7 +557,7 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   /**
-   * Launch WhatsApp Mobile App directly on specified or all Android devices
+   * Launch WhatsApp (or WhatsApp Business) Mobile App on specified or all Android devices
    */
   async launchWhatsApp(targetSerials = null) {
     const targets = targetSerials && targetSerials.length > 0
@@ -573,7 +573,15 @@ export class AdbFleetBridge extends EventEmitter {
             '-s', serial, 'shell', 'monkey', '-p', 'com.whatsapp',
             '-c', 'android.intent.category.LAUNCHER', '1'
           ], 5000);
-        } catch {}
+        } catch {
+          // Fallback to WhatsApp Business if standard WhatsApp is not installed
+          try {
+            await this._runAdbArgs([
+              '-s', serial, 'shell', 'monkey', '-p', 'com.whatsapp.w4b',
+              '-c', 'android.intent.category.LAUNCHER', '1'
+            ], 5000);
+          } catch {}
+        }
       })
     );
 
@@ -582,10 +590,59 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   /**
+   * Finds and taps the actual WhatsApp Send button using UIAutomator dump,
+   * falling back to Enter keyevent if UI dump isn't available.
+   */
+  async _tapWhatsAppSendButton(serial) {
+    try {
+      const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 2500);
+      const xml = xmlBuf.toString('utf8');
+      const nodeMatch =
+        xml.match(/<node[^>]*resource-id="com\.whatsapp(?:\.w4b)?:id\/send"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) ||
+        xml.match(/<node[^>]*content-desc="Send"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+
+      if (nodeMatch) {
+        const cx = Math.round((parseInt(nodeMatch[1], 10) + parseInt(nodeMatch[3], 10)) / 2);
+        const cy = Math.round((parseInt(nodeMatch[2], 10) + parseInt(nodeMatch[4], 10)) / 2);
+        await this._execShellInput(serial, ['input', 'tap', String(cx), String(cy)]);
+        return true;
+      }
+    } catch {}
+
+    await this._execShellInput(serial, ['input', 'keyevent', '66']);
+    return false;
+  }
+
+  /**
+   * Hard-refreshes all streams, persistent shells, and ADB device discovery
+   * so any frozen/lagging screen recovers in one click.
+   */
+  async resetAllStreams() {
+    for (const serial of Array.from(this.scrcpyStreams.keys())) {
+      this._stopScrcpyStream(serial);
+    }
+    for (const serial of Array.from(this.shellProcs.keys())) {
+      this._closeShellProc(serial);
+    }
+    this.scrcpyRetryAfter.clear();
+    for (const dev of this.devices.values()) {
+      dev.isCapturing = false;
+    }
+
+    const devices = await this.scanDevices(true, true);
+    if (this.isStreaming && this.hasScrcpy && this.hasFfmpeg) {
+      for (const dev of devices) {
+        this._startScrcpyStream(dev.serial);
+      }
+    }
+    return devices;
+  }
+
+  /**
    * Staggered Anti-Ban Broadcast across all Android devices.
    * Uses wa.me deep link when target phone is provided, or types into active chat.
    */
-  async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500 }) {
+  async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500, autoSend = true }) {
     const serials = Array.from(this.devices.keys());
     if (serials.length === 0) {
       return { success: false, message: 'No Android devices connected.' };
@@ -610,12 +667,16 @@ export class AdbFleetBridge extends EventEmitter {
           await this._runAdbArgs([
             '-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', waUrl
           ], 6000);
-          await new Promise(r => setTimeout(r, 1800));
-          await this._runAdbArgs(['-s', serial, 'shell', 'input', 'keyevent', '66']);
+          await new Promise(r => setTimeout(r, 2200));
+          if (autoSend) {
+            await this._tapWhatsAppSendButton(serial);
+          }
         } else {
           await this.mirrorText(parsedText, [serial]);
           await new Promise(r => setTimeout(r, 350));
-          await this._runAdbArgs(['-s', serial, 'shell', 'input', 'keyevent', '66']);
+          if (autoSend) {
+            await this._tapWhatsAppSendButton(serial);
+          }
         }
 
         results.push({ serial, status: 'sent', recipient: cleanPhone || 'Active Chat' });

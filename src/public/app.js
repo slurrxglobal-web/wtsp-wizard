@@ -1,23 +1,21 @@
-// Wtsp Wizard — Multi-Device Fleet Controller (Real Android BlueStacks + Puppeteer Web)
+// Wtsp Wizard — USB Android Phone Farm Controller
 const socket = io();
 
 // ── State ────────────────────────────────────────────────────────────────────
-let currentFleetMode     = 'android'; // 'android' | 'puppeteer'
-let puppetSessions       = new Map(); // id -> session data
-let puppetDisplayOrder   = JSON.parse(localStorage.getItem('wtsp_puppet_order') || '[]');
-let masterSessionId      = null;
+let adbDevices          = new Map(); // serial -> { serial, model, resolution, connectionType, status, isMaster }
+let adbDisplayOrder     = JSON.parse(localStorage.getItem('wtsp_adb_order') || '[]');
+let masterAdbSerial     = null;
+let isMasterModalOpen   = false;
+let isFollowMouseEnabled = true;
+let draggedId           = null;
 
-let adbDevices           = new Map(); // serial -> { serial, model, resolution, connectionType, status, isMaster }
-let adbDisplayOrder      = JSON.parse(localStorage.getItem('wtsp_adb_order') || '[]');
-let masterAdbSerial      = null;
+let lastAdbScreenshots  = new Map(); // serial -> dataUrl
+let lastAdbBinaryFrames = new Map(); // serial -> ArrayBuffer
+const canvasDrawState   = new Map(); // canvasId -> { drawing: boolean, pendingBuf: ArrayBuffer|null }
 
-let isMasterModalOpen    = false;
-let isFollowMouseEnabled = true;      // Master cursor mirroring toggle
-let draggedId            = null;      // Drag and drop tracking (works for both modes)
-
-let lastAdbScreenshots    = new Map(); // serial -> dataUrl
-let lastAdbBinaryFrames   = new Map(); // serial -> ArrayBuffer (JPEG)
-let lastPuppetScreenshots = new Map(); // id -> dataUrl
+let mouseRafPending = false;
+let targetCursorX   = 0;
+let targetCursorY   = 0;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -28,11 +26,6 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// Smooth mouse update animation frame tracking
-let mouseRafPending = false;
-let targetCursorX   = 0;
-let targetCursorY   = 0;
-
 // ── DOM Elements ────────────────────────────────────────────────────────────
 const totalUnitsCountEl    = document.getElementById('totalUnitsCount');
 const activeUnitsCountEl   = document.getElementById('activeUnitsCount');
@@ -40,54 +33,31 @@ const activeFilterCountEl  = document.getElementById('activeFilterCount');
 const fleetStatusTextEl    = document.getElementById('fleetStatusText');
 const phoneFarmGridEl      = document.getElementById('phoneFarmGrid');
 const feedStreamEl         = document.getElementById('feedStream');
-const themeSelectorEl      = document.getElementById('themeSelector');
-const mainFleetTitleEl     = document.getElementById('mainFleetTitle');
-const fleetHintTextEl      = document.getElementById('fleetHintText');
+const networkStatusBadgeEl = document.getElementById('networkStatusBadge');
 
-// Mode Switcher Elements
-const modeAndroidBtn       = document.getElementById('modeAndroidBtn');
-const modePuppetBtn        = document.getElementById('modePuppetBtn');
-const androidCountBadge    = document.getElementById('androidCountBadge');
-const puppetCountBadge     = document.getElementById('puppetCountBadge');
-const androidHeaderActions = document.getElementById('androidHeaderActions');
-const puppetHeaderActions  = document.getElementById('puppetHeaderActions');
-
-// Action Buttons
 const scanAdbBtn           = document.getElementById('scanAdbBtn');
+const refreshFleetBtn      = document.getElementById('refreshFleetBtn');
 const wakeAdbBtn           = document.getElementById('wakeAdbBtn');
+const homeAdbBtn           = document.getElementById('homeAdbBtn');
 const launchWaBtn          = document.getElementById('launchWaBtn');
-const addSingleUnitBtn     = document.getElementById('addSingleUnitBtn');
-const addBatchUnitsBtn     = document.getElementById('addBatchUnitsBtn');
-const cleanAllBtn          = document.getElementById('cleanAllBtn');
 const openMasterStudioBtn  = document.getElementById('openMasterStudioBtn');
 const toggleFollowMouseBtn = document.getElementById('toggleFollowMouseBtn');
 const modalFollowMouseBtn  = document.getElementById('modalFollowMouseBtn');
+const modalRefreshBtn      = document.getElementById('modalRefreshBtn');
 
-const androidQuickBarEl    = document.getElementById('androidQuickBar');
 const quickTypeInputEl     = document.getElementById('quickTypeInput');
 const quickTypeSendBtn     = document.getElementById('quickTypeSendBtn');
 const quickTypeEnterBtn    = document.getElementById('quickTypeEnterBtn');
-const wifiConnectInputEl   = document.getElementById('wifiConnectInput');
-const wifiConnectBtn       = document.getElementById('wifiConnectBtn');
-const modalQuickTypeBarEl  = document.getElementById('modalQuickTypeBar');
 const modalQuickInputEl    = document.getElementById('modalQuickInput');
 const modalQuickSendBtn    = document.getElementById('modalQuickSendBtn');
 const modalQuickEnterBtn   = document.getElementById('modalQuickEnterBtn');
 
-// Console Drawer Elements
-const commandConsoleEl     = document.getElementById('commandConsole');
-const toggleConsoleBtn     = document.getElementById('toggleConsoleBtn');
-const collapseConsoleBtn   = document.getElementById('collapseConsoleBtn');
-
-// Broadcast Inputs
 const targetRecipientInput  = document.getElementById('targetRecipient');
 const broadcastMessageInput = document.getElementById('broadcastMessage');
 const fireBroadcastBtn      = document.getElementById('fireBroadcastBtn');
 const minJitterInput        = document.getElementById('minJitter');
 const maxJitterInput        = document.getElementById('maxJitter');
-const humanTypingCheck      = document.getElementById('humanTypingCheck');
 
-// Master Focus Studio Modal Elements
 const masterStudioModalEl       = document.getElementById('masterStudioModal');
 const closeMasterStudioBtn      = document.getElementById('closeMasterStudioBtn');
 const masterFocusTitleEl        = document.getElementById('masterFocusTitle');
@@ -95,62 +65,20 @@ const masterStudioViewportEl    = document.getElementById('masterStudioViewport'
 const masterStudioCanvasEl      = document.getElementById('masterStudioCanvas');
 const masterStudioScreenEl      = document.getElementById('masterStudioScreen');
 const masterStudioPlaceholderEl = document.getElementById('masterStudioPlaceholder');
-const masterModalGhostCursorEl  = document.getElementById('masterModalGhostCursor');
 const masterTouchRingEl         = document.getElementById('masterTouchRing');
-const modalAndroidNavEl         = document.getElementById('modalAndroidNav');
 
-function getActiveAndroidMediaEl(serial) {
-  const canvas = document.getElementById(`adb-canvas-${serial}`);
-  if (canvas && canvas.style.display !== 'none' && canvas.offsetWidth > 0) return canvas;
-  return document.getElementById(`adb-screen-${serial}`);
-}
-
-function getActiveMasterMediaEl() {
-  if (masterStudioCanvasEl && masterStudioCanvasEl.style.display !== 'none' && masterStudioCanvasEl.offsetWidth > 0) {
-    return masterStudioCanvasEl;
-  }
-  return masterStudioScreenEl;
-}
-
-async function drawJpegBufferToCanvas(canvas, buf) {
-  if (!canvas || !buf) return;
-  try {
-    const blob = new Blob([buf], { type: 'image/jpeg' });
-    const bitmap = await createImageBitmap(blob);
-    if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-    }
-    const ctx = canvas.getContext('2d', { alpha: false });
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-  } catch {}
-}
-
-function setSlaveCursorsState(stateClass, enabled) {
-  document.querySelectorAll('.ghost-cursor').forEach(c => {
-    const card = c.closest('.device-card');
-    const currentMasterId = (currentFleetMode === 'android') ? `device-card-${masterAdbSerial}` : `device-card-${masterSessionId}`;
-    if (card && card.id !== currentMasterId) {
-      c.classList.toggle(stateClass, enabled);
-    }
-  });
-}
-
-// ── 1. Accurate Coordinates Helper ──────────────────────────────────────────
-function calculateAccurateCoordinates(event, containerEl, imgEl, nativeWidth = 1080, nativeHeight = 1920) {
-  const targetRect = (imgEl && imgEl.style.display !== 'none' && imgEl.offsetWidth > 0)
-    ? imgEl.getBoundingClientRect()
+// ── 1. Accurate Coordinates & Ordered GPU Canvas Renderer ───────────────────
+function calculateAccurateCoordinates(event, containerEl, mediaEl, nativeWidth = 1080, nativeHeight = 1920) {
+  const targetRect = (mediaEl && mediaEl.style.display !== 'none' && mediaEl.offsetWidth > 0)
+    ? mediaEl.getBoundingClientRect()
     : containerEl.getBoundingClientRect();
 
   const cWidth = targetRect.width;
   const cHeight = targetRect.height;
-
   if (cWidth <= 0 || cHeight <= 0) return { xPct: 50, yPct: 50 };
 
   const nativeAspect = nativeWidth / nativeHeight;
   const containerAspect = cWidth / cHeight;
-
   let renderedW, renderedH, padX = 0, padY = 0;
 
   if (containerAspect > nativeAspect) {
@@ -166,66 +94,80 @@ function calculateAccurateCoordinates(event, containerEl, imgEl, nativeWidth = 1
   const rawX = event.clientX - targetRect.left - padX;
   const rawY = event.clientY - targetRect.top - padY;
 
-  const xPct = Math.max(0, Math.min(100, (rawX / renderedW) * 100));
-  const yPct = Math.max(0, Math.min(100, (rawY / renderedH) * 100));
-
-  return { xPct, yPct };
-}
-
-function getNextPuppetId() {
-  let i = 1;
-  while (puppetSessions.has(`puppet_${String(i).padStart(2, '0')}`)) {
-    i++;
-  }
   return {
-    id: `puppet_${String(i).padStart(2, '0')}`,
-    label: `WhatsApp ${i}`
+    xPct: Math.max(0, Math.min(100, (rawX / renderedW) * 100)),
+    yPct: Math.max(0, Math.min(100, (rawY / renderedH) * 100))
   };
 }
 
-// ── 2. Theme Engine ─────────────────────────────────────────────────────────
-function initTheme() {
-  const savedTheme = localStorage.getItem('wtsp_wizard_theme') || 'midnight';
-  document.documentElement.setAttribute('data-theme', savedTheme);
-  if (themeSelectorEl) themeSelectorEl.value = savedTheme;
+function getActiveAndroidMediaEl(serial) {
+  const canvas = document.getElementById(`adb-canvas-${serial}`);
+  if (canvas && canvas.style.display !== 'none' && canvas.offsetWidth > 0) return canvas;
+  return document.getElementById(`adb-screen-${serial}`);
 }
 
-if (themeSelectorEl) {
-  themeSelectorEl.addEventListener('change', (e) => {
-    const newTheme = e.target.value;
-    document.documentElement.setAttribute('data-theme', newTheme);
-    localStorage.setItem('wtsp_wizard_theme', newTheme);
-    logFeed(`Applied visual theme: ${newTheme.toUpperCase()}`);
-  });
+function getActiveMasterMediaEl() {
+  if (masterStudioCanvasEl && masterStudioCanvasEl.style.display !== 'none' && masterStudioCanvasEl.offsetWidth > 0) {
+    return masterStudioCanvasEl;
+  }
+  return masterStudioScreenEl;
 }
-initTheme();
 
-// ── 3. Activity Feed Logger ─────────────────────────────────────────────────
+/**
+ * Strictly ordered per-canvas GPU JPEG decoding: guarantees newer frames
+ * are never overwritten by slower older frame decodes.
+ */
+async function drawJpegBufferToCanvas(canvas, buf) {
+  if (!canvas || !buf) return;
+  const key = canvas.id;
+  let state = canvasDrawState.get(key);
+  if (!state) {
+    state = { drawing: false, pendingBuf: null };
+    canvasDrawState.set(key, state);
+  }
+  state.pendingBuf = buf;
+  if (state.drawing) return;
+
+  state.drawing = true;
+  try {
+    while (state.pendingBuf) {
+      const nextBuf = state.pendingBuf;
+      state.pendingBuf = null;
+      const blob = new Blob([nextBuf], { type: 'image/jpeg' });
+      const bitmap = await createImageBitmap(blob);
+      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+      }
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+    }
+  } catch {
+    // ignore transient decode failure
+  } finally {
+    state.drawing = false;
+  }
+}
+
+// ── 2. Logger & Cursor Mirroring ────────────────────────────────────────────
 function logFeed(msg) {
   if (!feedStreamEl) return;
   const time = new Date().toLocaleTimeString();
   feedStreamEl.textContent = `[${time}] ${msg}`;
 }
 
-// ── 4. Follow Mouse Toggle ──────────────────────────────────────────────────
 function updateFollowMouseUI() {
-  const text = isFollowMouseEnabled ? '🎯 Follow Mouse: ON' : '🚫 Follow Mouse: OFF';
+  const text = isFollowMouseEnabled ? '👆 Follow Mouse: ON' : '🚫 Follow Mouse: OFF';
   [toggleFollowMouseBtn, modalFollowMouseBtn].forEach(btn => {
     if (btn) {
       btn.textContent = text;
-      if (isFollowMouseEnabled) {
-        btn.classList.add('active-toggle');
-        btn.classList.remove('inactive-toggle');
-      } else {
-        btn.classList.remove('active-toggle');
-        btn.classList.add('inactive-toggle');
-      }
+      btn.classList.toggle('active-toggle', isFollowMouseEnabled);
+      btn.classList.toggle('inactive-toggle', !isFollowMouseEnabled);
     }
   });
-
   if (!isFollowMouseEnabled) {
     document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
-    if (masterModalGhostCursorEl) masterModalGhostCursorEl.style.display = 'none';
   }
 }
 
@@ -238,6 +180,15 @@ function toggleFollowMouse() {
 if (toggleFollowMouseBtn) toggleFollowMouseBtn.addEventListener('click', toggleFollowMouse);
 if (modalFollowMouseBtn) modalFollowMouseBtn.addEventListener('click', toggleFollowMouse);
 
+function setSlaveCursorsState(stateClass, enabled) {
+  document.querySelectorAll('.ghost-cursor').forEach(c => {
+    const card = c.closest('.device-card');
+    if (card && card.id !== `device-card-${masterAdbSerial}`) {
+      c.classList.toggle(stateClass, enabled);
+    }
+  });
+}
+
 function scheduleCursorUpdate(xPct, yPct) {
   if (!isFollowMouseEnabled) return;
   targetCursorX = xPct;
@@ -248,8 +199,7 @@ function scheduleCursorUpdate(xPct, yPct) {
     requestAnimationFrame(() => {
       document.querySelectorAll('.ghost-cursor').forEach(cursor => {
         const card = cursor.closest('.device-card');
-        const currentMasterId = (currentFleetMode === 'android') ? `device-card-${masterAdbSerial}` : `device-card-${masterSessionId}`;
-        if (card && card.id !== currentMasterId) {
+        if (card && card.id !== `device-card-${masterAdbSerial}`) {
           cursor.style.left = `${targetCursorX}%`;
           cursor.style.top  = `${targetCursorY}%`;
           cursor.classList.add('visible');
@@ -260,53 +210,7 @@ function scheduleCursorUpdate(xPct, yPct) {
   }
 }
 
-// ── 5. Mode Switcher (Android BlueStacks vs Puppeteer Web) ────────────────────
-function switchFleetMode(mode) {
-  currentFleetMode = mode;
-
-  if (mode === 'android') {
-    if (modeAndroidBtn) modeAndroidBtn.classList.add('active');
-    if (modePuppetBtn) modePuppetBtn.classList.remove('active');
-    if (androidHeaderActions) androidHeaderActions.style.display = 'flex';
-    if (puppetHeaderActions) puppetHeaderActions.style.display = 'none';
-    if (androidQuickBarEl) androidQuickBarEl.style.display = 'flex';
-    if (modalAndroidNavEl) modalAndroidNavEl.style.display = 'flex';
-    if (modalQuickTypeBarEl) modalQuickTypeBarEl.style.display = 'flex';
-    if (mainFleetTitleEl) mainFleetTitleEl.textContent = 'USB Android Phone Fleet';
-    if (fleetHintTextEl) fleetHintTextEl.textContent = 'Real USB Android • Tap, Swipe & Key Mirror • Independent Mobile IPs';
-    logFeed('Switched to USB Android Phone Farm mode.');
-  } else {
-    if (modePuppetBtn) modePuppetBtn.classList.add('active');
-    if (modeAndroidBtn) modeAndroidBtn.classList.remove('active');
-    if (puppetHeaderActions) puppetHeaderActions.style.display = 'flex';
-    if (androidHeaderActions) androidHeaderActions.style.display = 'none';
-    if (androidQuickBarEl) androidQuickBarEl.style.display = 'none';
-    if (modalAndroidNavEl) modalAndroidNavEl.style.display = 'none';
-    if (modalQuickTypeBarEl) modalQuickTypeBarEl.style.display = 'none';
-    if (mainFleetTitleEl) mainFleetTitleEl.textContent = 'Real WhatsApp Web Fleet';
-    if (fleetHintTextEl) fleetHintTextEl.textContent = 'Web Companion Instances • Drag & drop cards to reorder';
-    logFeed('Switched to WhatsApp Web (Puppeteer) mode.');
-  }
-
-  renderDeviceGrid();
-}
-
-if (modeAndroidBtn) modeAndroidBtn.addEventListener('click', () => switchFleetMode('android'));
-if (modePuppetBtn) modePuppetBtn.addEventListener('click', () => switchFleetMode('puppeteer'));
-
-// ── 6. Grid Rendering Engine ────────────────────────────────────────────────
-function renderDeviceGrid() {
-  if (androidCountBadge) androidCountBadge.textContent = adbDevices.size;
-  if (puppetCountBadge) puppetCountBadge.textContent = puppetSessions.size;
-
-  if (currentFleetMode === 'android') {
-    renderAndroidGrid();
-  } else {
-    renderPuppetGrid();
-  }
-}
-
-// ── 6A. Real Android / BlueStacks Grid Renderer ─────────────────────────────
+// ── 3. Phone Grid Renderer ──────────────────────────────────────────────────
 function renderAndroidGrid() {
   const currentSerials = Array.from(adbDevices.keys());
   adbDisplayOrder = adbDisplayOrder.filter(s => adbDevices.has(s));
@@ -319,7 +223,7 @@ function renderAndroidGrid() {
 
   if (totalUnitsCountEl) totalUnitsCountEl.textContent = totalCount;
   if (activeUnitsCountEl) activeUnitsCountEl.textContent = connectedCount;
-  if (activeFilterCountEl) activeFilterCountEl.textContent = `${totalCount} Android Emulators / Phones (${connectedCount} Online)`;
+  if (activeFilterCountEl) activeFilterCountEl.textContent = `${totalCount} Phone(s) (${connectedCount} Online)`;
 
   if (!masterAdbSerial || !adbDevices.has(masterAdbSerial)) {
     masterAdbSerial = adbDisplayOrder.length > 0 ? adbDisplayOrder[0] : null;
@@ -330,7 +234,7 @@ function renderAndroidGrid() {
     fleetStatusTextEl.innerHTML = `
       <div class="sync-status-badge">
         <span class="sync-dot"></span>
-        <span>ANDROID SYNC // MASTER: ${masterAdbSerial.toUpperCase()}</span>
+        <span>MASTER: ${escapeHtml(masterAdbSerial.toUpperCase())}</span>
       </div>
     `;
     if (openMasterStudioBtn) openMasterStudioBtn.style.display = 'inline-flex';
@@ -343,13 +247,13 @@ function renderAndroidGrid() {
     phoneFarmGridEl.innerHTML = `
       <div style="grid-column: 1/-1; text-align: center; padding: 48px 16px; color: var(--text-muted);">
         <div style="font-size: 38px; margin-bottom: 10px;">📱</div>
-        <p style="font-weight: 600; font-size: 15px; color: var(--text-primary);">No USB / Android Devices Connected Yet</p>
+        <p style="font-weight: 600; font-size: 15px; color: var(--text-primary);">No USB Phones Connected Yet</p>
         <div class="usb-checklist-box">
-          <strong style="color: var(--text-primary);">USB 10–20 Phone Quick Setup:</strong>
+          <strong style="color: var(--text-primary);">Quick USB Connection Steps:</strong>
           <ol>
             <li>Phone Settings &rarr; About Phone &rarr; Tap <strong>Build Number</strong> 7 times.</li>
             <li>Developer Options &rarr; Enable <strong>USB Debugging</strong> &amp; <strong>Stay Awake</strong> (Xiaomi/Poco: also enable <em>USB Debugging (Security settings)</em>).</li>
-            <li>Connect via USB cable, tap <strong>Allow USB Debugging (Always allow)</strong> on phone, then click <strong>🔍 Scan USB / ADB</strong>.</li>
+            <li>Plug USB cable, tap <strong>Allow USB Debugging (Always allow)</strong>, then click <strong>🔍 Scan Phones</strong>.</li>
           </ol>
         </div>
       </div>
@@ -396,21 +300,21 @@ function renderAndroidGrid() {
           id="adb-screen-${safeSerial}"
           class="android-screen-img"
           src="${cachedFrame || ''}"
-          alt="Android Screen"
+          alt="Phone Screen"
           style="display: ${cachedFrame ? 'block' : 'none'};"
         >
         <div class="puppet-placeholder" id="adb-placeholder-${safeSerial}" style="display: ${cachedFrame ? 'none' : 'flex'};">
           <div class="unpaired-icon" style="font-size: 32px;">📱</div>
           <div class="unpaired-title">${safeModel}</div>
-          <div class="unpaired-subtitle" style="margin-top: 4px;">Streaming Android screen buffer...</div>
+          <div class="unpaired-subtitle" style="margin-top: 4px;">Connecting HD screen stream...</div>
         </div>
       </div>
 
       <!-- Android Soft Navigation Bar -->
       <div class="android-soft-nav">
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="4" title="Android Back">◀</button>
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="3" title="Android Home">●</button>
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="187" title="Android Recent Apps">■</button>
+        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="4" title="Back">◀</button>
+        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="3" title="Home">●</button>
+        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="187" title="Recent Apps">■</button>
       </div>
 
       <div class="device-card-footer">
@@ -418,11 +322,11 @@ function renderAndroidGrid() {
           ${isMaster ? '★ Master' : 'Set Master'}
         </button>
         ${isMaster ? `
-          <button class="btn-card highlight adb-expand-btn" data-serial="${safeSerial}" title="Open large master screen">
+          <button class="btn-card highlight adb-expand-btn" data-serial="${safeSerial}" title="Expand Master Studio">
             ⛶
           </button>
         ` : ''}
-        <button class="btn-card adb-open-wa-btn" data-serial="${safeSerial}" title="Launch WhatsApp">
+        <button class="btn-card adb-open-wa-btn" data-serial="${safeSerial}" title="Open WhatsApp on this phone">
           🚀
         </button>
       </div>
@@ -445,163 +349,22 @@ function renderAndroidGrid() {
   });
 
   attachAndroidInteractiveEvents();
-  attachDragAndDropEvents('android');
+  attachDragAndDropEvents();
 }
 
-// ── 6B. Real WhatsApp Web (Puppeteer) Grid Renderer ─────────────────────────
-function renderPuppetGrid() {
-  const currentIds = Array.from(puppetSessions.keys());
-  puppetDisplayOrder = puppetDisplayOrder.filter(id => puppetSessions.has(id));
-  for (const id of currentIds) {
-    if (!puppetDisplayOrder.includes(id)) puppetDisplayOrder.push(id);
-  }
-
-  const totalCount = puppetSessions.size;
-  const connectedCount = Array.from(puppetSessions.values()).filter(s => s.status === 'connected').length;
-
-  if (totalUnitsCountEl) totalUnitsCountEl.textContent = totalCount;
-  if (activeUnitsCountEl) activeUnitsCountEl.textContent = connectedCount;
-  if (activeFilterCountEl) activeFilterCountEl.textContent = `${totalCount} Real WhatsApp Instances (${connectedCount} Online)`;
-
-  if (!masterSessionId || !puppetSessions.has(masterSessionId)) {
-    masterSessionId = puppetDisplayOrder.length > 0 ? puppetDisplayOrder[0] : null;
-    if (masterSessionId) socket.emit('puppet_set_master', { id: masterSessionId });
-  }
-
-  if (totalCount > 0 && masterSessionId) {
-    fleetStatusTextEl.innerHTML = `
-      <div class="sync-status-badge">
-        <span class="sync-dot"></span>
-        <span>SYNC ACTIVE // MASTER: ${masterSessionId.toUpperCase()}</span>
-      </div>
-    `;
-    if (openMasterStudioBtn) openMasterStudioBtn.style.display = 'inline-flex';
-  } else {
-    fleetStatusTextEl.innerHTML = `<span class="status-indicator">STANDBY</span>`;
-    if (openMasterStudioBtn) openMasterStudioBtn.style.display = 'none';
-  }
-
-  if (totalCount === 0) {
-    phoneFarmGridEl.innerHTML = `
-      <div style="grid-column: 1/-1; text-align: center; padding: 60px 16px; color: var(--text-muted);">
-        <div style="font-size: 32px; margin-bottom: 12px;">🌐</div>
-        <p style="font-weight: 600; font-size: 14px; color: var(--text-primary);">No WhatsApp Web Instances Active</p>
-        <p style="font-size: 12px; margin-top: 6px; color: var(--text-muted);">
-          Click <strong>+ Add Device</strong> for 1 instance, or <strong>+ Batch (5)</strong> to launch 5 real WhatsApp Web browsers.
-        </p>
-      </div>
-    `;
-    return;
-  }
-
-  phoneFarmGridEl.innerHTML = '';
-
-  puppetDisplayOrder.forEach((id) => {
-    const unit = puppetSessions.get(id);
-    if (!unit) return;
-
-    const isMaster = unit.id === masterSessionId;
-    const card = document.createElement('div');
-    card.className = `device-card ${isMaster ? 'is-master' : ''}`;
-    card.id = `device-card-${unit.id}`;
-    card.setAttribute('draggable', 'false');
-    card.setAttribute('data-id', unit.id);
-
-    const isQr = (unit.status === 'qr_ready');
-    const isConn = (unit.status === 'connected');
-
-    const statusLabel = isConn ? 'Online'
-      : isQr ? 'Scan QR'
-      : unit.status === 'loading' ? 'Loading...'
-      : 'Offline';
-
-    const statusTag = isConn ? 'online' : isQr ? 'standby' : 'offline';
-    const rawName = unit.accountName
-      ? `${unit.label || unit.id} (${unit.accountName})`
-      : (unit.label || unit.id);
-    const displayName = escapeHtml(rawName);
-    const safeId = escapeHtml(unit.id);
-    const cachedFrame = lastPuppetScreenshots.get(unit.id);
-
-    card.innerHTML = `
-      <div class="phone-notch"><div class="phone-notch-pill"></div></div>
-      <div class="device-card-header" title="Drag header to reorder">
-        <div class="instance-label">
-          <span style="font-size: 10px; font-weight: 600;">${displayName}</span>
-          ${isMaster ? '<span class="master-indicator">MASTER</span>' : ''}
-        </div>
-        <span class="instance-tag tag-${statusTag}">${statusLabel}</span>
-      </div>
-
-      <div class="phone-screen-viewport puppet-viewport" id="viewport-${safeId}" data-puppet-id="${safeId}">
-        <div class="ghost-cursor" id="cursor-${safeId}"></div>
-        <img
-          id="puppet-screen-${safeId}"
-          class="puppet-live-screen ${isQr ? 'qr-zoom' : ''}"
-          src="${cachedFrame || ''}"
-          alt="WhatsApp Web Live"
-          style="display: ${cachedFrame ? 'block' : 'none'};"
-        >
-        <div class="puppet-placeholder" id="puppet-placeholder-${safeId}" style="display: ${cachedFrame ? 'none' : 'flex'};">
-          <div class="unpaired-icon" style="font-size: 26px;">🌐</div>
-          <div class="unpaired-title">${escapeHtml(unit.label || unit.id)}</div>
-          <div class="unpaired-subtitle" style="margin-top: 4px;">${
-            unit.status === 'loading' ? 'Launching Chrome & WhatsApp Web...' :
-            isQr ? 'Point phone camera at QR code' :
-            isConn ? 'Connected — streaming live screen...' :
-            'Initializing session'
-          }</div>
-        </div>
-      </div>
-
-      <div class="device-card-footer">
-        <button class="btn-card btn-master ${isMaster ? 'is-active' : ''} puppet-master-btn" data-id="${safeId}">
-          ${isMaster ? '★ Master' : 'Set Master'}
-        </button>
-        ${isMaster ? `
-          <button class="btn-card highlight master-expand-btn" data-id="${safeId}" title="Expand master">
-            ⛶
-          </button>
-        ` : ''}
-        <button class="btn-card danger puppet-close-btn" data-id="${safeId}" title="Close">&times;</button>
-      </div>
-    `;
-
-    phoneFarmGridEl.appendChild(card);
-
-    const cachedBin = lastAdbBinaryFrames.get(dev.serial);
-    if (cachedBin) {
-      const c = document.getElementById(`adb-canvas-${dev.serial}`);
-      const p = document.getElementById(`adb-placeholder-${dev.serial}`);
-      const i = document.getElementById(`adb-screen-${dev.serial}`);
-      if (c) {
-        c.style.display = 'block';
-        if (i) i.style.display = 'none';
-        if (p) p.style.display = 'none';
-        drawJpegBufferToCanvas(c, cachedBin);
-      }
-    }
-  });
-
-  attachPuppetInteractiveEvents();
-  attachDragAndDropEvents('puppeteer');
-}
-
-// ── 7. Android Interactive Events (Taps, Keys & Gestures) ────────────────────
+// ── 4. Touch, Long-Press, Swipe, Scroll & Soft Keys ─────────────────────────
 function attachAndroidInteractiveEvents() {
-  // Set Master Android
   document.querySelectorAll('.adb-master-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const serial = btn.getAttribute('data-serial');
       masterAdbSerial = serial;
       socket.emit('adb_set_master', { serial });
-      logFeed(`⭐ DESIGNATED MASTER ANDROID: ${serial}`);
-      renderDeviceGrid();
+      logFeed(`⭐ MASTER PHONE: ${serial}`);
+      renderAndroidGrid();
     });
   });
 
-  // Expand Master Android Modal
   document.querySelectorAll('.adb-expand-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -609,27 +372,25 @@ function attachAndroidInteractiveEvents() {
     });
   });
 
-  // Launch WhatsApp on specific device
   document.querySelectorAll('.adb-open-wa-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const serial = btn.getAttribute('data-serial');
       socket.emit('adb_launch_wa', { serial });
-      logFeed(`🚀 Launching WhatsApp on ${serial}...`);
+      logFeed(`🚀 Opening WhatsApp on ${serial}...`);
     });
   });
 
-  // Android Soft Key Navigation Buttons (Master mirrors to all, Slave affects only that phone)
   document.querySelectorAll('.adb-key-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const serial = btn.getAttribute('data-serial');
       const keyCode = parseInt(btn.getAttribute('data-key'), 10);
-      const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : keyCode === 187 ? 'Recent Apps' : 'Enter';
+      const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : 'Recent Apps';
 
       if (serial === masterAdbSerial) {
         socket.emit('adb_key', { keyCode });
-        logFeed(`Master [${keyName}] -> Mirrored to all Android phones`);
+        logFeed(`Master [${keyName}] -> Mirrored to all phones`);
       } else {
         socket.emit('adb_single_key', { serial, keyCode });
         logFeed(`Single [${keyName}] on [${serial}]`);
@@ -637,7 +398,6 @@ function attachAndroidInteractiveEvents() {
     });
   });
 
-  // Tap, Press & Hold (Long Press), Drag-Swipe & Wheel-Scroll on Android Viewport
   document.querySelectorAll('.adb-viewport').forEach(vp => {
     const serial = vp.getAttribute('data-serial');
     const dev = adbDevices.get(serial);
@@ -723,7 +483,7 @@ function attachAndroidInteractiveEvents() {
             x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
             durationMs
           });
-          logFeed(`Master swipe -> Mirrored to all ${adbDevices.size} phones`);
+          logFeed(`Master swipe -> Mirrored to ${adbDevices.size} phone(s)`);
         } else {
           socket.emit('adb_single_swipe', {
             serial,
@@ -736,7 +496,7 @@ function attachAndroidInteractiveEvents() {
         const holdDur = Math.max(550, Math.min(1800, heldMs));
         if (serial === masterAdbSerial) {
           socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
-          logFeed(`✊ Master Press & Hold (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Mirrored`);
+          logFeed(`✊ Master Press & Hold (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
         } else {
           socket.emit('adb_single_long_press', { serial, xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
           logFeed(`✊ Single Press & Hold on [${serial}]`);
@@ -744,10 +504,10 @@ function attachAndroidInteractiveEvents() {
       } else {
         if (serial === masterAdbSerial) {
           socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
-          logFeed(`Master tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Mirrored to all phones`);
+          logFeed(`Master tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
         } else {
           socket.emit('adb_single_tap', { serial, xPct: endCoords.xPct, yPct: endCoords.yPct });
-          logFeed(`Single tap on [${serial}] (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
+          logFeed(`Single tap on [${serial}]`);
         }
       }
     });
@@ -757,29 +517,28 @@ function attachAndroidInteractiveEvents() {
 
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
-      const swipeDown = e.deltaY < 0; // wheel up = scroll up (finger drags down)
+      const swipeDown = e.deltaY < 0;
       const y1Pct = swipeDown ? 35 : 70;
       const y2Pct = swipeDown ? 70 : 35;
       if (serial === masterAdbSerial) {
-        socket.emit('adb_swipe', { x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 220 });
+        socket.emit('adb_swipe', { x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 200 });
       } else {
-        socket.emit('adb_single_swipe', { serial, x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 220 });
+        socket.emit('adb_single_swipe', { serial, x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 200 });
       }
     }, { passive: false });
   });
 
-  // Ghost Cursor Mirroring on Android Grid
   if (masterAdbSerial && adbDevices.has(masterAdbSerial)) {
     const masterVp = document.getElementById(`viewport-${masterAdbSerial}`);
     if (masterVp) {
       masterVp.addEventListener('mousemove', (e) => {
         if (!isFollowMouseEnabled) return;
         const rect = masterVp.getBoundingClientRect();
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-        const yPct = ((e.clientY - rect.top)  / rect.height) * 100;
-        scheduleCursorUpdate(xPct, yPct);
+        scheduleCursorUpdate(
+          ((e.clientX - rect.left) / rect.width) * 100,
+          ((e.clientY - rect.top) / rect.height) * 100
+        );
       });
-
       masterVp.addEventListener('mouseleave', () => {
         document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
       });
@@ -787,84 +546,8 @@ function attachAndroidInteractiveEvents() {
   }
 }
 
-// ── 8. Puppeteer Interactive Events ─────────────────────────────────────────
-function attachPuppetInteractiveEvents() {
-  document.querySelectorAll('.puppet-master-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id = btn.getAttribute('data-id');
-      masterSessionId = id;
-      socket.emit('puppet_set_master', { id: masterSessionId });
-      logFeed(`⭐ DESIGNATED MASTER CONTROLLER: ${id.toUpperCase()}`);
-      renderDeviceGrid();
-    });
-  });
-
-  document.querySelectorAll('.master-expand-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openMasterStudio();
-    });
-  });
-
-  document.querySelectorAll('.puppet-close-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id = btn.getAttribute('data-id');
-      if (confirm(`Close WhatsApp instance "${id}"?`)) {
-        socket.emit('puppet_close', { id });
-        logFeed(`Closing session: ${id}`);
-      }
-    });
-  });
-
-  document.querySelectorAll('.puppet-viewport').forEach(vp => {
-    const sessionId = vp.getAttribute('data-puppet-id');
-
-    vp.addEventListener('click', (e) => {
-      const cardImg = document.getElementById(`puppet-screen-${sessionId}`);
-      const { xPct, yPct } = calculateAccurateCoordinates(e, vp, cardImg, 1280, 820);
-
-      if (sessionId === masterSessionId) {
-        socket.emit('puppet_click', { masterId: sessionId, xPct, yPct });
-        logFeed(`Master tap at (${Math.round(xPct)}%, ${Math.round(yPct)}%) -> Mirrored across all WhatsApp instances`);
-      } else {
-        socket.emit('puppet_single_click', { id: sessionId, xPct, yPct });
-        logFeed(`Single tap on [${sessionId}] at (${Math.round(xPct)}%, ${Math.round(yPct)}%) (No mirroring)`);
-      }
-    });
-
-    vp.addEventListener('wheel', (e) => {
-      if (sessionId === masterSessionId) {
-        e.preventDefault();
-        const rect = vp.getBoundingClientRect();
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-        const yPct = ((e.clientY - rect.top)  / rect.height) * 100;
-        socket.emit('puppet_scroll', { masterId: sessionId, xPct, yPct, deltaY: e.deltaY });
-      }
-    }, { passive: false });
-  });
-
-  if (masterSessionId && puppetSessions.has(masterSessionId)) {
-    const masterVp = document.getElementById(`viewport-${masterSessionId}`);
-    if (masterVp) {
-      masterVp.addEventListener('mousemove', (e) => {
-        if (!isFollowMouseEnabled) return;
-        const rect = masterVp.getBoundingClientRect();
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-        const yPct = ((e.clientY - rect.top)  / rect.height) * 100;
-        scheduleCursorUpdate(xPct, yPct);
-      });
-
-      masterVp.addEventListener('mouseleave', () => {
-        document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
-      });
-    }
-  }
-}
-
-// ── 9. Drag and Drop Reordering (Header-only drag so viewport swipes work) ──
-function attachDragAndDropEvents(mode) {
+// ── 5. Header-Only Drag and Drop Reordering ─────────────────────────────────
+function attachDragAndDropEvents() {
   const cards = document.querySelectorAll('.device-card');
 
   cards.forEach(card => {
@@ -892,54 +575,41 @@ function attachDragAndDropEvents(mode) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       const targetId = card.getAttribute('data-id');
-      if (draggedId && draggedId !== targetId) {
-        card.classList.add('drag-over');
-      }
+      if (draggedId && draggedId !== targetId) card.classList.add('drag-over');
     });
 
-    card.addEventListener('dragleave', () => {
-      card.classList.remove('drag-over');
-    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
 
     card.addEventListener('drop', (e) => {
       e.preventDefault();
       card.classList.remove('drag-over');
       const targetId = card.getAttribute('data-id');
-
       if (!draggedId || draggedId === targetId) return;
 
-      const orderArray = (mode === 'android') ? adbDisplayOrder : puppetDisplayOrder;
-      const fromIndex = orderArray.indexOf(draggedId);
-      const toIndex = orderArray.indexOf(targetId);
-
+      const fromIndex = adbDisplayOrder.indexOf(draggedId);
+      const toIndex = adbDisplayOrder.indexOf(targetId);
       if (fromIndex !== -1 && toIndex !== -1) {
-        orderArray.splice(fromIndex, 1);
-        orderArray.splice(toIndex, 0, draggedId);
-        localStorage.setItem(mode === 'android' ? 'wtsp_adb_order' : 'wtsp_puppet_order', JSON.stringify(orderArray));
-        logFeed(`Reordered tile [${draggedId}] to position ${toIndex + 1}`);
-        renderDeviceGrid();
+        adbDisplayOrder.splice(fromIndex, 1);
+        adbDisplayOrder.splice(toIndex, 0, draggedId);
+        localStorage.setItem('wtsp_adb_order', JSON.stringify(adbDisplayOrder));
+        logFeed(`Reordered [${draggedId}] to position ${toIndex + 1}`);
+        renderAndroidGrid();
       }
     });
   });
 }
 
-// ── 10. Big Pop-up Master Studio Modal Logic ────────────────────────────────
+// ── 6. Master Studio Modal ──────────────────────────────────────────────────
 function openMasterStudio() {
-  const activeMaster = (currentFleetMode === 'android') ? masterAdbSerial : masterSessionId;
-  if (!activeMaster) return;
-
+  if (!masterAdbSerial) return;
   isMasterModalOpen = true;
 
   if (masterFocusTitleEl) {
-    masterFocusTitleEl.textContent = (currentFleetMode === 'android')
-      ? `Master Android Studio [${activeMaster}]`
-      : `Master WhatsApp Studio [${activeMaster.toUpperCase()}]`;
+    masterFocusTitleEl.textContent = `Master Phone Studio [${masterAdbSerial}]`;
   }
 
-  const cachedBin = (currentFleetMode === 'android') ? lastAdbBinaryFrames.get(activeMaster) : null;
-  const cachedFrame = (currentFleetMode === 'android')
-    ? lastAdbScreenshots.get(activeMaster)
-    : lastPuppetScreenshots.get(activeMaster);
+  const cachedBin = lastAdbBinaryFrames.get(masterAdbSerial);
+  const cachedFrame = lastAdbScreenshots.get(masterAdbSerial);
 
   if (masterStudioCanvasEl && masterStudioScreenEl && masterStudioPlaceholderEl) {
     if (cachedBin) {
@@ -960,23 +630,18 @@ function openMasterStudio() {
     }
   }
 
-  if (masterStudioModalEl) {
-    masterStudioModalEl.classList.add('show');
-  }
-  logFeed(`⛶ Opened expanded Master Studio for [${activeMaster}]`);
+  if (masterStudioModalEl) masterStudioModalEl.classList.add('show');
+  logFeed(`⛶ Opened Master Studio [${masterAdbSerial}]`);
 }
 
 function closeMasterStudio() {
   isMasterModalOpen = false;
-  if (masterStudioModalEl) {
-    masterStudioModalEl.classList.remove('show');
-  }
+  if (masterStudioModalEl) masterStudioModalEl.classList.remove('show');
 }
 
 if (openMasterStudioBtn) openMasterStudioBtn.addEventListener('click', openMasterStudio);
 if (closeMasterStudioBtn) closeMasterStudioBtn.addEventListener('click', closeMasterStudio);
 
-// Tap / Press & Hold / Drag-Swipe / Wheel mirroring inside Master Studio Modal
 if (masterStudioViewportEl) {
   let modalPointerStart = null;
   let modalHoldTimer = null;
@@ -992,7 +657,7 @@ if (masterStudioViewportEl) {
   };
 
   masterStudioViewportEl.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || currentFleetMode !== 'android' || !masterAdbSerial) return;
+    if (e.button !== 0 || !masterAdbSerial) return;
     const dev = adbDevices.get(masterAdbSerial);
     const nativeW = dev?.resolution?.width || 1080;
     const nativeH = dev?.resolution?.height || 1920;
@@ -1035,73 +700,59 @@ if (masterStudioViewportEl) {
   });
 
   masterStudioViewportEl.addEventListener('pointerup', (e) => {
-    if (currentFleetMode === 'android') {
-      if (!masterAdbSerial || !modalPointerStart) return;
-      const dev = adbDevices.get(masterAdbSerial);
-      const nativeW = dev?.resolution?.width || 1080;
-      const nativeH = dev?.resolution?.height || 1920;
-      const heldMs = Date.now() - modalPointerStart.time;
-      const dx = e.clientX - modalPointerStart.clientX;
-      const dy = e.clientY - modalPointerStart.clientY;
-      const endCoords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
-      const startCopy = modalPointerStart;
-      const wasHold = modalIsHolding || heldMs >= 450;
+    if (!masterAdbSerial || !modalPointerStart) return;
+    const dev = adbDevices.get(masterAdbSerial);
+    const nativeW = dev?.resolution?.width || 1080;
+    const nativeH = dev?.resolution?.height || 1920;
+    const heldMs = Date.now() - modalPointerStart.time;
+    const dx = e.clientX - modalPointerStart.clientX;
+    const dy = e.clientY - modalPointerStart.clientY;
+    const endCoords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
+    const startCopy = modalPointerStart;
+    const wasHold = modalIsHolding || heldMs >= 450;
 
-      modalPointerStart = null;
-      clearModalPress();
+    modalPointerStart = null;
+    clearModalPress();
 
-      if (Math.hypot(dx, dy) > 12) {
-        const durationMs = Math.max(120, Math.min(550, heldMs));
-        socket.emit('adb_swipe', {
-          x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
-          x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
-          durationMs
-        });
-        logFeed(`🎯 Master Studio Swipe -> Mirrored to all Android phones`);
-      } else if (wasHold) {
-        const holdDur = Math.max(550, Math.min(1800, heldMs));
-        socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
-        logFeed(`✊ Master Studio Press & Hold (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Mirrored`);
-      } else {
-        socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
-        logFeed(`🎯 Master Studio Tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Replicating to all Android phones`);
-      }
+    if (Math.hypot(dx, dy) > 12) {
+      const durationMs = Math.max(120, Math.min(550, heldMs));
+      socket.emit('adb_swipe', {
+        x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
+        x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
+        durationMs
+      });
+      logFeed(`🎯 Master Studio Swipe -> Mirrored`);
+    } else if (wasHold) {
+      const holdDur = Math.max(550, Math.min(1800, heldMs));
+      socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
+      logFeed(`✊ Master Studio Press & Hold -> Mirrored`);
+    } else {
+      socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
+      logFeed(`🎯 Master Studio Tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
     }
   });
 
   masterStudioViewportEl.addEventListener('pointercancel', () => { modalPointerStart = null; clearModalPress(); });
   masterStudioViewportEl.addEventListener('pointerleave', () => { if (!modalPointerStart) clearModalPress(); });
 
-  masterStudioViewportEl.addEventListener('click', (e) => {
-    if (currentFleetMode === 'puppeteer') {
-      if (!masterSessionId) return;
-      const { xPct, yPct } = calculateAccurateCoordinates(e, masterStudioViewportEl, masterStudioScreenEl, 1280, 820);
-
-      socket.emit('puppet_click', { masterId: masterSessionId, xPct, yPct });
-      logFeed(`🎯 Master Studio Click (${Math.round(xPct)}%, ${Math.round(yPct)}%) -> Replicating to all background instances`);
-    }
-  });
-
   masterStudioViewportEl.addEventListener('wheel', (e) => {
-    if (currentFleetMode === 'android' && masterAdbSerial) {
-      e.preventDefault();
-      const swipeDown = e.deltaY < 0;
-      socket.emit('adb_swipe', {
-        x1Pct: 50, y1Pct: swipeDown ? 35 : 70,
-        x2Pct: 50, y2Pct: swipeDown ? 70 : 35,
-        durationMs: 220
-      });
-    }
+    if (!masterAdbSerial) return;
+    e.preventDefault();
+    const swipeDown = e.deltaY < 0;
+    socket.emit('adb_swipe', {
+      x1Pct: 50, y1Pct: swipeDown ? 35 : 70,
+      x2Pct: 50, y2Pct: swipeDown ? 70 : 35,
+      durationMs: 200
+    });
   }, { passive: false });
 
-  // Modal Mousemove for Ghost Cursor
   masterStudioViewportEl.addEventListener('mousemove', (e) => {
-    const activeMaster = (currentFleetMode === 'android') ? masterAdbSerial : masterSessionId;
-    if (!activeMaster || !isFollowMouseEnabled) return;
+    if (!masterAdbSerial || !isFollowMouseEnabled) return;
     const rect = masterStudioViewportEl.getBoundingClientRect();
-    const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-    const yPct = ((e.clientY - rect.top)  / rect.height) * 100;
-    scheduleCursorUpdate(xPct, yPct);
+    scheduleCursorUpdate(
+      ((e.clientX - rect.left) / rect.width) * 100,
+      ((e.clientY - rect.top) / rect.height) * 100
+    );
   });
 
   masterStudioViewportEl.addEventListener('mouseleave', () => {
@@ -1109,24 +760,23 @@ if (masterStudioViewportEl) {
   });
 }
 
-// Modal Android Soft Keys
 document.querySelectorAll('.modal-adb-key').forEach(btn => {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const keyCode = parseInt(btn.getAttribute('data-key'), 10);
     socket.emit('adb_key', { keyCode });
     const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : keyCode === 187 ? 'Recent Apps' : keyCode === 224 ? 'Wake' : 'Enter';
-    logFeed(`Master Studio pressed [${keyName}] -> Mirrored to all devices`);
+    logFeed(`Master Studio [${keyName}] -> Mirrored to all phones`);
   });
 });
 
-// Quick Type & Wi-Fi Connect Helpers
+// ── 7. Quick Text, Action Buttons & Targeted Send ───────────────────────────
 function sendQuickAndroidText(inputEl, pressEnter = false) {
   if (!inputEl) return;
   const text = inputEl.value.trim();
   if (!text) return;
   if (adbDevices.size === 0) {
-    alert('No Android devices connected');
+    alert('No USB phones connected');
     return;
   }
   socket.emit('adb_text', { text });
@@ -1134,7 +784,7 @@ function sendQuickAndroidText(inputEl, pressEnter = false) {
     const delayMs = Math.max(300, Math.min(2000, text.length * 35));
     setTimeout(() => socket.emit('adb_key', { keyCode: 66 }), delayMs);
   }
-  logFeed(`⌨️ Sent text to ${adbDevices.size} Android phone(s)${pressEnter ? ' + Enter' : ''}`);
+  logFeed(`⌨️ Typed to ${adbDevices.size} phone(s)${pressEnter ? ' + Enter' : ''}`);
   inputEl.value = '';
 }
 
@@ -1142,10 +792,7 @@ if (quickTypeSendBtn) quickTypeSendBtn.addEventListener('click', () => sendQuick
 if (quickTypeEnterBtn) quickTypeEnterBtn.addEventListener('click', () => sendQuickAndroidText(quickTypeInputEl, true));
 if (quickTypeInputEl) {
   quickTypeInputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      sendQuickAndroidText(quickTypeInputEl, true);
-    }
+    if (e.key === 'Enter') { e.preventDefault(); sendQuickAndroidText(quickTypeInputEl, true); }
   });
 }
 
@@ -1153,26 +800,10 @@ if (modalQuickSendBtn) modalQuickSendBtn.addEventListener('click', () => sendQui
 if (modalQuickEnterBtn) modalQuickEnterBtn.addEventListener('click', () => sendQuickAndroidText(modalQuickInputEl, true));
 if (modalQuickInputEl) {
   modalQuickInputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      sendQuickAndroidText(modalQuickInputEl, true);
-    }
+    if (e.key === 'Enter') { e.preventDefault(); sendQuickAndroidText(modalQuickInputEl, true); }
   });
 }
 
-if (wifiConnectBtn && wifiConnectInputEl) {
-  wifiConnectBtn.addEventListener('click', () => {
-    const address = wifiConnectInputEl.value.trim();
-    if (!address) {
-      alert('Enter phone IP:5555 (e.g. 192.168.1.50:5555)');
-      return;
-    }
-    logFeed(`🔗 Connecting Wi-Fi ADB: ${address}...`);
-    socket.emit('adb_connect_tcp', { address });
-  });
-}
-
-// Global Keypress Mirroring
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
@@ -1182,68 +813,47 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (currentFleetMode === 'android') {
-    if (!masterAdbSerial) return;
-    if (e.key.length === 1) {
-      socket.emit('adb_text', { text: e.key });
-    } else if (e.key === 'Backspace') {
-      socket.emit('adb_key', { keyCode: 67 });
-    } else if (e.key === 'Enter') {
-      socket.emit('adb_key', { keyCode: 66 });
-    }
-  } else {
-    if (!masterSessionId) return;
-    if (e.key.length === 1) {
-      socket.emit('puppet_type', { masterId: masterSessionId, text: e.key });
-    } else if (['Enter', 'Backspace', 'Escape', 'ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.key)) {
-      socket.emit('puppet_key', { masterId: masterSessionId, key: e.key });
-    }
+  if (!masterAdbSerial) return;
+  if (e.key.length === 1) {
+    socket.emit('adb_text', { text: e.key });
+  } else if (e.key === 'Backspace') {
+    socket.emit('adb_key', { keyCode: 67 });
+  } else if (e.key === 'Enter') {
+    socket.emit('adb_key', { keyCode: 66 });
   }
 });
 
-// ── 11. Header Action Buttons ───────────────────────────────────────────────
+function triggerSystemRefresh() {
+  logFeed('🔄 Refreshing ADB & restarting all phone video streams...');
+  lastAdbBinaryFrames.clear();
+  lastAdbScreenshots.clear();
+  socket.emit('adb_refresh');
+}
+
 if (scanAdbBtn) {
   scanAdbBtn.addEventListener('click', () => {
-    logFeed('🔍 Scanning USB Android phones & ADB ports...');
+    logFeed('🔍 Scanning USB Android phones...');
     socket.emit('adb_scan');
   });
 }
-
+if (refreshFleetBtn) refreshFleetBtn.addEventListener('click', triggerSystemRefresh);
+if (modalRefreshBtn) modalRefreshBtn.addEventListener('click', triggerSystemRefresh);
 if (wakeAdbBtn) {
   wakeAdbBtn.addEventListener('click', () => {
-    logFeed('☀️ Waking all connected Android phone screens...');
+    logFeed('☀️ Waking all phone screens...');
     socket.emit('adb_wake_all');
   });
 }
-
+if (homeAdbBtn) {
+  homeAdbBtn.addEventListener('click', () => {
+    logFeed('🏠 Pressing Home on all phones...');
+    socket.emit('adb_key', { keyCode: 3 });
+  });
+}
 if (launchWaBtn) {
   launchWaBtn.addEventListener('click', () => {
-    logFeed('🚀 Launching WhatsApp on all Android devices...');
+    logFeed('🚀 Opening WhatsApp on ALL connected phones...');
     socket.emit('adb_launch_wa');
-  });
-}
-
-if (addSingleUnitBtn) {
-  addSingleUnitBtn.addEventListener('click', () => {
-    const next = getNextPuppetId();
-    socket.emit('puppet_create', { id: next.id, label: next.label });
-    logFeed(`🚀 Launching real WhatsApp instance [${next.id}]...`);
-  });
-}
-
-if (addBatchUnitsBtn) {
-  addBatchUnitsBtn.addEventListener('click', () => {
-    logFeed(`⚡ Spawning Batch of 5 Real WhatsApp Web instances...`);
-    socket.emit('puppet_batch', { count: 5 });
-  });
-}
-
-if (cleanAllBtn) {
-  cleanAllBtn.addEventListener('click', () => {
-    if (confirm('Close and clean ALL running WhatsApp Web instances?')) {
-      socket.emit('puppet_clear_all');
-      logFeed('🧹 Closing all WhatsApp instances...');
-    }
   });
 }
 
@@ -1253,65 +863,47 @@ if (fireBroadcastBtn) {
     const target  = targetRecipientInput  ? targetRecipientInput.value.trim()  : '';
 
     if (!message) {
-      alert('Please enter a message template to broadcast');
+      alert('Please enter a message to send');
+      return;
+    }
+    if (adbDevices.size === 0) {
+      alert('No USB phones connected');
       return;
     }
 
-    if (currentFleetMode === 'android') {
-      if (adbDevices.size === 0) {
-        alert('No Android devices active');
-        return;
-      }
-      const minDelay = minJitterInput ? parseFloat(minJitterInput.value) * 1000 : 1000;
-      const maxDelay = maxJitterInput ? parseFloat(maxJitterInput.value) * 1000 : 2500;
+    const minDelay = minJitterInput ? parseFloat(minJitterInput.value) * 1000 : 1000;
+    const maxDelay = maxJitterInput ? parseFloat(maxJitterInput.value) * 1000 : 2500;
 
-      fireBroadcastBtn.disabled = true;
-      fireBroadcastBtn.textContent = 'Dispatching...';
-      logFeed(`🚀 Staggered Android broadcast to ${adbDevices.size} phones ${target ? `(Target: ${target})` : '(Open Chats)'}...`);
+    fireBroadcastBtn.disabled = true;
+    fireBroadcastBtn.textContent = 'Sending...';
+    logFeed(`📤 Sending from ${adbDevices.size} phone(s) -> ${target || 'Active Chats'}...`);
 
-      socket.emit('adb_broadcast', {
-        target,
-        message,
-        minDelay,
-        maxDelay
-      });
-    } else {
-      if (puppetSessions.size === 0) {
-        alert('No WhatsApp instances active');
-        return;
-      }
-      const minDelay = minJitterInput ? parseFloat(minJitterInput.value) * 1000 : 1000;
-      const maxDelay = maxJitterInput ? parseFloat(maxJitterInput.value) * 1000 : 2500;
-      const simulateTyping = humanTypingCheck ? humanTypingCheck.checked : true;
-
-      fireBroadcastBtn.disabled = true;
-      fireBroadcastBtn.textContent = 'Dispatching...';
-      logFeed(`🚀 Initiating fleet broadcast to ${puppetSessions.size} instances ${target ? `(Target: ${target})` : '(Open Chats)'}...`);
-
-      socket.emit('puppet_broadcast', {
-        target,
-        message,
-        minDelay,
-        maxDelay,
-        simulateTyping
-      });
-    }
+    socket.emit('adb_broadcast', { target, message, minDelay, maxDelay, autoSend: true });
   });
 }
 
-// ── 12. Socket.io Event Listeners ───────────────────────────────────────────
-socket.on('initial_state', ({ puppetSessions: initialPuppet, adbDevices: initialAdb }) => {
-  puppetSessions.clear();
-  adbDevices.clear();
-
-  if (initialPuppet) initialPuppet.forEach(p => puppetSessions.set(p.id, p));
-  if (initialAdb) initialAdb.forEach(d => adbDevices.set(d.serial, d));
-
-  renderDeviceGrid();
-  logFeed(`Connected to studio. [${adbDevices.size} Android Devices | ${puppetSessions.size} Web Sessions]`);
+// ── 8. Socket.io Listeners ──────────────────────────────────────────────────
+socket.on('connect', () => {
+  if (networkStatusBadgeEl) {
+    networkStatusBadgeEl.textContent = 'Connected';
+    networkStatusBadgeEl.className = 'metric-val status-online';
+  }
 });
 
-// Android Event Listeners
+socket.on('disconnect', () => {
+  if (networkStatusBadgeEl) {
+    networkStatusBadgeEl.textContent = 'Disconnected';
+    networkStatusBadgeEl.className = 'metric-val';
+  }
+});
+
+socket.on('initial_state', ({ adbDevices: initialAdb }) => {
+  adbDevices.clear();
+  if (initialAdb) initialAdb.forEach(d => adbDevices.set(d.serial, d));
+  renderAndroidGrid();
+  logFeed(`Connected. ${adbDevices.size} USB phone(s) ready.`);
+});
+
 socket.on('adb_devices_update', (devices) => {
   adbDevices.clear();
   devices.forEach(d => adbDevices.set(d.serial, d));
@@ -1321,20 +913,15 @@ socket.on('adb_devices_update', (devices) => {
   for (const serial of lastAdbBinaryFrames.keys()) {
     if (!adbDevices.has(serial)) lastAdbBinaryFrames.delete(serial);
   }
-  renderDeviceGrid();
-  logFeed(`Android Fleet updated: ${adbDevices.size} USB/ADB phone(s).`);
+  renderAndroidGrid();
+  logFeed(`Phone fleet synced: ${adbDevices.size} device(s) online.`);
 });
 
 socket.on('adb_master_changed', ({ masterSerial }) => {
   if (masterSerial && adbDevices.has(masterSerial) && masterAdbSerial !== masterSerial) {
     masterAdbSerial = masterSerial;
-    renderDeviceGrid();
+    renderAndroidGrid();
   }
-});
-
-socket.on('adb_connect_result', (res) => {
-  logFeed(res.success ? `✅ Wi-Fi ADB: ${res.message}` : `⚠️ Wi-Fi ADB failed: ${res.message}`);
-  if (res.success && wifiConnectInputEl) wifiConnectInputEl.value = '';
 });
 
 const pendingAdbFrames = new Map();
@@ -1362,13 +949,11 @@ socket.on('adb_frame', ({ serial, data }) => {
           drawJpegBufferToCanvas(canvas, buf);
         }
 
-        if (s === masterAdbSerial && currentFleetMode === 'android' && isMasterModalOpen) {
-          if (masterStudioCanvasEl) {
-            masterStudioCanvasEl.style.display = 'block';
-            if (masterStudioScreenEl) masterStudioScreenEl.style.display = 'none';
-            if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
-            drawJpegBufferToCanvas(masterStudioCanvasEl, buf);
-          }
+        if (s === masterAdbSerial && isMasterModalOpen && masterStudioCanvasEl) {
+          masterStudioCanvasEl.style.display = 'block';
+          if (masterStudioScreenEl) masterStudioScreenEl.style.display = 'none';
+          if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
+          drawJpegBufferToCanvas(masterStudioCanvasEl, buf);
         }
       }
       pendingBinaryFrames.clear();
@@ -1396,15 +981,11 @@ socket.on('adb_screenshot', ({ serial, screenshot }) => {
           if (placeholder) placeholder.style.display = 'none';
         }
 
-        if (s === masterAdbSerial && currentFleetMode === 'android') {
-          if (masterStudioScreenEl) {
-            masterStudioScreenEl.src = frame;
-            masterStudioScreenEl.style.display = 'block';
-            if (masterStudioCanvasEl) masterStudioCanvasEl.style.display = 'none';
-          }
-          if (masterStudioPlaceholderEl) {
-            masterStudioPlaceholderEl.style.display = 'none';
-          }
+        if (s === masterAdbSerial && isMasterModalOpen && masterStudioScreenEl) {
+          masterStudioScreenEl.src = frame;
+          masterStudioScreenEl.style.display = 'block';
+          if (masterStudioCanvasEl) masterStudioCanvasEl.style.display = 'none';
+          if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
         }
       }
       pendingAdbFrames.clear();
@@ -1412,50 +993,8 @@ socket.on('adb_screenshot', ({ serial, screenshot }) => {
   }
 });
 
-// Puppeteer Event Listeners
-socket.on('puppet_session_update', (session) => {
-  puppetSessions.set(session.id, session);
-  renderDeviceGrid();
-  logFeed(`Instance [${session.id}] status: ${session.status.toUpperCase()}`);
-});
-
-socket.on('puppet_session_removed', (id) => {
-  puppetSessions.delete(id);
-  lastPuppetScreenshots.delete(id);
-  renderDeviceGrid();
-  logFeed(`Instance [${id}] decommissioned.`);
-});
-
-socket.on('puppet_screenshot', ({ id, screenshot }) => {
-  lastPuppetScreenshots.set(id, screenshot);
-  const cardImg = document.getElementById(`puppet-screen-${id}`);
-  const placeholder = document.getElementById(`puppet-placeholder-${id}`);
-  const unit = puppetSessions.get(id);
-
-  if (cardImg) {
-    cardImg.src = screenshot;
-    cardImg.style.display = 'block';
-    if (unit && unit.status === 'qr_ready') {
-      cardImg.classList.add('qr-zoom');
-    } else {
-      cardImg.classList.remove('qr-zoom');
-    }
-    if (placeholder) placeholder.style.display = 'none';
-  }
-
-  if (id === masterSessionId && currentFleetMode === 'puppeteer') {
-    if (masterStudioScreenEl) {
-      masterStudioScreenEl.src = screenshot;
-      masterStudioScreenEl.style.display = 'block';
-    }
-    if (masterStudioPlaceholderEl) {
-      masterStudioPlaceholderEl.style.display = 'none';
-    }
-  }
-});
-
 socket.on('action_started', (data) => {
-  logFeed(`📡 Fleet action started (${data.total} devices) -> Target: ${data.target}`);
+  logFeed(`📡 Sending to ${data.target} across ${data.total} phone(s)...`);
 });
 
 socket.on('action_progress', (data) => {
@@ -1465,9 +1004,9 @@ socket.on('action_progress', (data) => {
 socket.on('action_completed', () => {
   if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = false;
-    fireBroadcastBtn.textContent = 'Dispatch to Fleet';
+    fireBroadcastBtn.textContent = '📤 Send from All Phones';
   }
-  logFeed(`✅ Broadcast transmission completed successfully across all devices.`);
+  logFeed(`✅ Targeted send completed across all phones.`);
 });
 
 socket.on('operation_error', (data) => {
@@ -1475,20 +1014,6 @@ socket.on('operation_error', (data) => {
   alert(data.message);
   if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = false;
-    fireBroadcastBtn.textContent = 'Dispatch to Fleet';
-  }
-});
-
-// Console drawer toggle shortcut
-function toggleConsole() {
-  if (commandConsoleEl) commandConsoleEl.classList.toggle('collapsed');
-}
-if (toggleConsoleBtn) toggleConsoleBtn.addEventListener('click', toggleConsole);
-if (collapseConsoleBtn) collapseConsoleBtn.addEventListener('click', toggleConsole);
-
-document.addEventListener('keydown', (e) => {
-  if (e.altKey && e.key.toLowerCase() === 'c') {
-    e.preventDefault();
-    toggleConsole();
+    fireBroadcastBtn.textContent = '📤 Send from All Phones';
   }
 });
