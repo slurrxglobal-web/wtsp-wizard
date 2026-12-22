@@ -1,31 +1,90 @@
 {
   "name": "wtsp-wizard",
   "version": "1.0.0",
-  "description": "Multi-Session WhatsApp Orchestrator & Action Mirror",
-  "main": "src/server/app.js",
+  "description": "Desktop USB Android Phone Farm & WhatsApp Fleet Controller",
+  "main": "electron/main.js",
   "type": "module",
   "scripts": {
     "start": "node src/server/app.js",
     "dev": "node --watch src/server/app.js",
+    "desktop": "electron .",
+    "build:win": "electron-builder --win --x64 --publish never",
+    "release:win": "electron-builder --win --x64 --publish always",
     "test": "node --test tests/*.test.js"
   },
   "keywords": [
     "whatsapp",
-    "baileys",
-    "automation",
-    "multi-session",
-    "orchestrator",
-    "action-mirror"
+    "adb",
+    "scrcpy",
+    "electron",
+    "phone-farm",
+    "desktop"
   ],
   "author": "Slurrx Global",
   "license": "MIT",
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.12",
     "cors": "^2.8.5",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
+    "ffmpeg-static": "^5.3.0",
     "pino": "^9.6.0",
     "puppeteer": "^25.18.1",
     "qrcode": "^1.5.4",
     "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.slurrxglobal.wtspwizard",
+    "productName": "Wtsp Wizard",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**"
+    ],
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "build/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/bin",
+        "to": "bin"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Wtsp-Wizard-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Wtsp Wizard"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "slurrxglobal-web",
+        "repo": "wtsp-wizard"
+      }
+    ]
   }
 }

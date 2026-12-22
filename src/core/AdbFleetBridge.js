@@ -1,12 +1,11 @@
-import { exec, spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
-import fs from 'fs';
-import path from 'path';
 import { EventEmitter } from 'events';
 import { AntiBanGuard } from './AntiBanGuard.js';
 import { ScrcpyDeviceStream } from './ScrcpyStream.js';
+import { resolveAdbBinary, resolveFfmpegBinary } from './BinaryResolver.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 // Standard emulator ADB ports: BlueStacks (5555, 5565...), LDPlayer, Nox
 const COMMON_EMULATOR_PORTS = [5555, 5565, 5575, 5585, 5595, 5605, 5615, 5625, 62001, 21503];
@@ -33,6 +32,7 @@ export class AdbFleetBridge extends EventEmitter {
   constructor(options = {}) {
     super();
     this.adbExe = options.adbExe || this.resolveAdbBinary();
+    this.ffmpegExe = options.ffmpegExe || resolveFfmpegBinary();
     this.hasFfmpeg = false;
     this.devices = new Map(); // serial -> { serial, model, resolution, connectionType, status, isCapturing }
     this.masterSerial = null;
@@ -64,9 +64,9 @@ export class AdbFleetBridge extends EventEmitter {
 
   async _checkFfmpeg() {
     try {
-      await execAsync('ffmpeg -version', { timeout: 2000 });
+      await execFileAsync(this.ffmpegExe, ['-version'], { timeout: 2500, windowsHide: true });
       this.hasFfmpeg = true;
-      console.log('[AdbFleetBridge] FFmpeg detected — JPEG stream compression enabled (10-20 phone optimized)');
+      console.log(`[AdbFleetBridge] FFmpeg detected (${this.ffmpegExe}) — stream compression enabled`);
     } catch {
       this.hasFfmpeg = false;
       console.log('[AdbFleetBridge] FFmpeg not found — falling back to raw PNG screencap');
@@ -74,23 +74,10 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   /**
-   * Resolves available ADB executable path (System/Platform-Tools or BlueStacks HD-Adb)
+   * Resolves available ADB executable path (Bundled Desktop, Platform-Tools, or BlueStacks)
    */
   resolveAdbBinary() {
-    const localAppData = process.env.LOCALAPPDATA || '';
-    const candidates = [
-      'C:\\platform-tools\\adb.exe',
-      localAppData ? path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe') : '',
-      'C:\\Program Files\\BlueStacks_nxt\\HD-Adb.exe',
-      'C:\\Program Files\\BlueStacks\\HD-Adb.exe'
-    ].filter(Boolean);
-
-    for (const p of candidates) {
-      if (fs.existsSync(p)) {
-        return p;
-      }
-    }
-    return 'adb';
+    return resolveAdbBinary();
   }
 
   /**
@@ -745,7 +732,7 @@ export class AdbFleetBridge extends EventEmitter {
 
   _compressPngToJpeg(pngBuffer, width, qScale) {
     return new Promise((resolve) => {
-      const ff = spawn('ffmpeg', [
+      const ff = spawn(this.ffmpegExe, [
         '-hide_banner', '-loglevel', 'error',
         '-f', 'image2pipe', '-vcodec', 'png', '-i', 'pipe:0',
         '-vf', `scale=${width}:-1`,
@@ -814,7 +801,8 @@ export class AdbFleetBridge extends EventEmitter {
       adbExe: this.adbExe,
       serial,
       port,
-      isMaster
+      isMaster,
+      ffmpegExe: this.ffmpegExe
     });
 
     this.scrcpyStreams.set(serial, stream);

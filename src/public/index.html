@@ -1,158 +1,166 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="obsidian">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Wtsp Wizard — USB Phone Farm</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <title>Wtsp Wizard</title>
   <link rel="stylesheet" href="style.css">
   <script src="/socket.io/socket.io.js"></script>
 </head>
 <body>
-  <!-- Studio Navigation -->
-  <header class="studio-header">
-    <div class="nav-brand">
-      <div class="brand-badge">PRO</div>
-      <div class="brand-title-wrap">
-        <h1 class="brand-title">Wtsp Wizard</h1>
-        <span class="brand-divider">/</span>
-        <span class="brand-env">USB Phone Farm</span>
-      </div>
+  <!-- Native Desktop Titlebar -->
+  <div class="desktop-titlebar" id="desktopTitlebar">
+    <div class="titlebar-left">
+      <svg class="app-mark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="6" y="2" width="12" height="20" rx="2.5"></rect>
+        <line x1="10" y1="18" x2="14" y2="18"></line>
+      </svg>
+      <span class="app-name">Wtsp Wizard</span>
+      <span id="appVersionTag" class="version-tag">v1.0.0</span>
+      <span class="titlebar-sep"></span>
+      <span class="telemetry-pill"><strong id="activeUnitsCount">0</strong> / <span id="totalUnitsCount">0</span> online</span>
+      <span id="networkStatusBadge" class="conn-pill is-online">Ready</span>
     </div>
 
-    <!-- Live Telemetry Counts -->
-    <div class="nav-metrics">
-      <div class="metric-item">
-        <span class="metric-label">PHONES</span>
-        <span id="totalUnitsCount" class="metric-val">0</span>
-      </div>
-      <div class="metric-divider"></div>
-      <div class="metric-item">
-        <span class="metric-label">ONLINE</span>
-        <span id="activeUnitsCount" class="metric-val text-accent">0</span>
-      </div>
-      <div class="metric-divider"></div>
-      <div class="metric-item">
-        <span class="metric-label">STATUS</span>
-        <span id="networkStatusBadge" class="metric-val status-online">Connected</span>
-      </div>
-    </div>
-
-    <!-- Essential Phone Farm Actions -->
-    <div class="nav-actions">
-      <button id="scanAdbBtn" class="btn btn-secondary" title="Scan USB Android phones">
-        🔍 Scan Phones
+    <div class="titlebar-right">
+      <button id="checkUpdatesBtn" class="titlebar-action-btn" title="Check for software updates">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span id="updateBtnLabel">Check Updates</span>
       </button>
-      <button id="refreshFleetBtn" class="btn btn-secondary" title="Refresh & restart all phone streams if anything lags">
-        🔄 Refresh System
+
+      <div id="windowControls" class="window-controls">
+        <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">
+          <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+        <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">
+          <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.3"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Updater Banner (Hidden unless active) -->
+  <div id="updateBanner" class="update-banner" style="display: none;">
+    <span id="updateBannerText">Checking for updates...</span>
+    <div class="update-banner-actions">
+      <button id="downloadUpdateBtn" class="btn btn-primary btn-sm" style="display: none;">Download Update</button>
+      <button id="installUpdateBtn" class="btn btn-action btn-sm" style="display: none;">Restart &amp; Install</button>
+      <button id="dismissUpdateBtn" class="btn-icon" title="Dismiss">&times;</button>
+    </div>
+  </div>
+
+  <!-- Main Toolbar -->
+  <header class="studio-header">
+    <div class="toolbar-group">
+      <button id="scanAdbBtn" class="btn btn-secondary" title="Scan connected USB phones">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/></svg>
+        <span>Scan Phones</span>
+      </button>
+      <button id="refreshFleetBtn" class="btn btn-secondary" title="Restart video streams and ADB connections">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        <span>Refresh</span>
       </button>
       <button id="wakeAdbBtn" class="btn btn-secondary" title="Wake all phone screens">
-        ☀️ Wake All
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="6.34" y1="17.66" x2="4.93" y2="19.07"/><line x1="19.07" y1="4.93" x2="17.66" y2="6.34"/></svg>
+        <span>Wake</span>
       </button>
       <button id="homeAdbBtn" class="btn btn-secondary" title="Press Home on all phones">
-        🏠 Home All
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        <span>Home</span>
       </button>
-      <button id="launchWaBtn" class="btn btn-primary" title="Open WhatsApp on all connected phones">
-        🚀 Open All WhatsApp
+      <button id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on all connected phones">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <span>Open WhatsApp</span>
+      </button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="toggleFollowMouseBtn" class="btn btn-secondary active-toggle" title="Mirror cursor position onto slave phones">
+        <span>Cursor Sync: On</span>
+      </button>
+      <button id="openMasterStudioBtn" class="btn btn-secondary" title="Open enlarged Master controller" style="display:none;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        <span>Expand Master</span>
       </button>
     </div>
   </header>
 
-  <!-- Targeted Message Broadcaster -->
+  <!-- Targeted Message Strip -->
   <section id="commandConsole" class="command-console">
-    <div class="console-body" style="padding: 12px 20px;">
+    <div class="console-body">
       <div class="form-grid">
         <div class="form-field flex-1">
-          <label for="targetRecipient">Target Number (with Country Code)</label>
-          <input type="text" id="targetRecipient" placeholder="e.g. 919876543210 (leave blank for open chat)" class="input-base">
+          <label for="targetRecipient">Target Number</label>
+          <input type="text" id="targetRecipient" placeholder="919876543210 (blank = open chat)" class="input-base">
         </div>
         <div class="form-field flex-2">
           <div class="field-label-row">
-            <label for="broadcastMessage">Custom Message</label>
-            <span class="tag-spintax">{Hi|Hello|Hey} Spintax + Auto-Send</span>
+            <label for="broadcastMessage">Message</label>
+            <span class="field-hint">Supports {Hi|Hello} variations</span>
           </div>
-          <input type="text" id="broadcastMessage" placeholder="Type message to send from all connected phones..." class="input-base">
+          <input type="text" id="broadcastMessage" placeholder="Enter message to dispatch across all phones..." class="input-base">
         </div>
         <div class="form-field width-auto">
           <label>Delay (s)</label>
           <div class="range-inputs">
             <input type="number" id="minJitter" value="1.0" step="0.5" min="0.5" class="input-base input-mini">
-            <span class="range-sep">&ndash;</span>
+            <span class="range-sep">-</span>
             <input type="number" id="maxJitter" value="2.5" step="0.5" min="1.0" class="input-base input-mini">
           </div>
         </div>
         <div class="form-field width-auto submit-cell">
           <button id="fireBroadcastBtn" class="btn btn-action">
-            📤 Send from All Phones
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            <span>Send to All</span>
           </button>
         </div>
-      </div>
-    </div>
-
-    <!-- Clean Log Feed Line -->
-    <div class="console-feed">
-      <span class="feed-badge">ACTIVITY</span>
-      <div id="feedStream" class="feed-text">
-        System ready. Connect USB phones and click Scan Phones.
       </div>
     </div>
   </section>
 
-  <!-- Workspace Section / Device Grid -->
+  <!-- Workspace -->
   <main class="studio-main">
     <div class="main-bar">
       <div class="bar-title">
-        <div class="title-with-filters">
-          <h2 id="mainFleetTitle">Connected Android Phones</h2>
-          <span class="fleet-hint-pill" id="fleetHintText">1080p Live Mirror &bull; Hand Touch &amp; Hold &bull; Independent SIM IPs</span>
-        </div>
-        <span class="bar-count" id="activeFilterCount">0 Phones Online</span>
+        <h2 id="mainFleetTitle">Devices</h2>
+        <span class="bar-count" id="activeFilterCount">0 online</span>
       </div>
-      <div class="bar-tools">
-        <button id="toggleFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle cursor mirroring across slave cards">
-          👆 Follow Mouse: ON
-        </button>
-        <button id="openMasterStudioBtn" class="btn btn-secondary btn-sm" title="Expand Master into big HD controller" style="display:none;">
-          ⛶ Open Master Studio
-        </button>
-        <span id="fleetStatusText" class="status-indicator">STANDBY</span>
+      <div class="quick-type-inline">
+        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Type text into open screen on all phones...">
+        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm">Type</button>
+        <button id="quickTypeEnterBtn" class="btn btn-secondary btn-sm">Type &amp; Enter</button>
       </div>
+      <span id="fleetStatusText" class="status-indicator">No Master</span>
     </div>
 
-    <!-- Quick Type Bar -->
-    <div id="androidQuickBar" class="android-quick-bar">
-      <div class="quick-bar-group flex-grow">
-        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Quick type text into currently open screen on ALL phones...">
-        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm" title="Type text on all phones">Type</button>
-        <button id="quickTypeEnterBtn" class="btn btn-action btn-sm" title="Type text and press Enter on all phones">Type + ⏎</button>
-      </div>
-    </div>
-
-    <!-- Phone Grid -->
-    <div id="phoneFarmGrid" class="device-grid">
-      <!-- Phone Cards dynamically rendered here -->
-    </div>
+    <div id="phoneFarmGrid" class="device-grid"></div>
   </main>
 
-  <!-- Big Pop-up Master Studio Modal -->
+  <!-- Bottom Status Bar -->
+  <footer class="desktop-statusbar">
+    <span class="status-dot-label">Log</span>
+    <div id="feedStream" class="feed-text">Ready. Connect USB devices and click Scan Phones.</div>
+  </footer>
+
+  <!-- Master Expanded Window -->
   <div id="masterStudioModal" class="studio-modal-backdrop master-focus-backdrop">
     <div class="master-focus-card">
       <div class="master-focus-header">
         <div class="focus-title-group">
-          <div class="focus-badge">⭐ MASTER CONTROLLER</div>
-          <h3 id="masterFocusTitle">Master Phone Studio</h3>
-          <span class="focus-sync-tag">⚡ Mirrored live to all phones</span>
+          <span class="focus-badge">Master</span>
+          <h3 id="masterFocusTitle">Device View</h3>
         </div>
         <div class="focus-header-actions">
-          <button id="modalRefreshBtn" class="btn btn-secondary btn-sm" title="Refresh all phone streams">
-            🔄 Refresh
-          </button>
-          <button id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle" title="Toggle cursor mirroring">
-            👆 Follow Mouse: ON
-          </button>
-          <button id="closeMasterStudioBtn" class="btn-icon" title="Minimize Master Studio">&times;</button>
+          <button id="modalRefreshBtn" class="btn btn-secondary btn-sm">Refresh</button>
+          <button id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle">Cursor Sync: On</button>
+          <button id="closeMasterStudioBtn" class="btn-icon" title="Close">&times;</button>
         </div>
       </div>
       <div class="master-focus-body">
@@ -160,25 +168,24 @@
           <div class="master-ghost-cursor" id="masterModalGhostCursor"></div>
           <div class="touch-hold-ring" id="masterTouchRing"></div>
           <canvas id="masterStudioCanvas" class="master-stream-img" style="display:none;"></canvas>
-          <img id="masterStudioScreen" class="master-stream-img" src="" alt="Master Phone Stream">
+          <img id="masterStudioScreen" class="master-stream-img" src="" alt="Master Screen">
           <div id="masterStudioPlaceholder" class="master-stream-placeholder">
-            <div class="unpaired-icon" style="font-size:36px;">📱</div>
-            <p style="font-weight:600; font-size:14px; margin-top:8px;">Connecting to Master Phone...</p>
-            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Live HD stream will appear shortly</p>
+            <p style="font-weight:600; font-size:13px;">Waiting for video frame...</p>
+            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Stream will start automatically</p>
           </div>
         </div>
       </div>
       <div id="modalQuickTypeBar" class="modal-quick-type">
-        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type/paste text -> Send to ALL phones...">
+        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type text to all phones...">
         <button id="modalQuickSendBtn" class="btn btn-secondary btn-sm">Type</button>
-        <button id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type + ⏎</button>
+        <button id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type &amp; Enter</button>
       </div>
-      <div id="modalAndroidNav" class="android-soft-nav" style="border-radius: 0 0 10px 10px;">
-        <button class="android-nav-btn modal-adb-key" data-key="4" title="Android Back">◀ Back</button>
-        <button class="android-nav-btn modal-adb-key" data-key="3" title="Android Home">● Home</button>
-        <button class="android-nav-btn modal-adb-key" data-key="187" title="Recent Apps">■ Apps</button>
-        <button class="android-nav-btn modal-adb-key" data-key="66" title="Enter">⏎ Enter</button>
-        <button class="android-nav-btn modal-adb-key" data-key="224" title="Wake Screen">☀️ Wake</button>
+      <div id="modalAndroidNav" class="android-soft-nav">
+        <button class="android-nav-btn modal-adb-key" data-key="4">Back</button>
+        <button class="android-nav-btn modal-adb-key" data-key="3">Home</button>
+        <button class="android-nav-btn modal-adb-key" data-key="187">Recent</button>
+        <button class="android-nav-btn modal-adb-key" data-key="66">Enter</button>
+        <button class="android-nav-btn modal-adb-key" data-key="224">Wake</button>
       </div>
     </div>
   </div>

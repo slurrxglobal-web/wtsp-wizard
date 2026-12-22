@@ -21,7 +21,10 @@ auth_info_multi/
 
 # Build & Logs
 dist/
-build/
+dist-electron/
+build/*.exe
+build/*.blockmap
+build/*.yml
 out/
 logs/
 *.log

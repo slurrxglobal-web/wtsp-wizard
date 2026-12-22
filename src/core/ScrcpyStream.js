@@ -2,11 +2,7 @@ import { spawn } from 'child_process';
 import net from 'net';
 import fs from 'fs';
 import { EventEmitter } from 'events';
-
-const DEFAULT_SCRCPY_SERVER_PATHS = [
-  'C:\\scrcpy\\scrcpy-server',
-  'C:\\Program Files\\scrcpy\\scrcpy-server'
-];
+import { resolveScrcpyServerBinary, resolveFfmpegBinary } from './BinaryResolver.js';
 
 const JPEG_SOI = Buffer.from([0xFF, 0xD8]);
 const JPEG_EOI = Buffer.from([0xFF, 0xD9]);
@@ -15,16 +11,17 @@ const CODEC_H264 = Buffer.from('h264');
 
 /**
  * Manages hardware-accelerated H.264 live video streaming via scrcpy-server + FFmpeg
- * for a single Android device, emitting decoded JPEG frames at ~15-20 FPS.
+ * for a single Android device, emitting decoded JPEG frames at high FPS.
  */
 export class ScrcpyDeviceStream extends EventEmitter {
-  constructor({ adbExe, serial, port, isMaster = false, serverPath = null }) {
+  constructor({ adbExe, serial, port, isMaster = false, serverPath = null, ffmpegExe = null }) {
     super();
     this.adbExe = adbExe;
     this.serial = serial;
     this.port = port;
     this.isMaster = isMaster;
     this.serverPath = serverPath || ScrcpyDeviceStream.findServerBinary();
+    this.ffmpegExe = ffmpegExe || resolveFfmpegBinary();
     this.scid = (Math.floor(Math.random() * 0x70000000) + 0x10000000).toString(16);
 
     this.srvProc = null;
@@ -35,10 +32,7 @@ export class ScrcpyDeviceStream extends EventEmitter {
   }
 
   static findServerBinary() {
-    for (const p of DEFAULT_SCRCPY_SERVER_PATHS) {
-      if (fs.existsSync(p)) return p;
-    }
-    return null;
+    return resolveScrcpyServerBinary();
   }
 
   _runAdb(args, timeoutMs = 5000) {
@@ -75,7 +69,7 @@ export class ScrcpyDeviceStream extends EventEmitter {
 
     // 3. Start FFmpeg low-latency H.264 -> MJPEG decoder
     const quality = this.isMaster ? '2' : '5';
-    this.ffProc = spawn('ffmpeg', [
+    this.ffProc = spawn(this.ffmpegExe, [
       '-hide_banner', '-loglevel', 'error',
       '-threads', '1',
       '-f', 'h264', '-probesize', '16384', '-analyzeduration', '50000', '-i', 'pipe:0',

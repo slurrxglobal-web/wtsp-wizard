@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'http';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
 import { SessionManager } from '../core/SessionManager.js';
@@ -9,53 +10,55 @@ import { PuppeteerFleet } from '../core/PuppeteerFleet.js';
 import { AdbFleetBridge } from '../core/AdbFleetBridge.js';
 import { setupSocketHandlers } from './socket.js';
 
-const app = express();
-const server = http.createServer(app);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-// Security: Configurable CORS policy
-const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim())
-  : (process.env.NODE_ENV === 'production' ? ['http://localhost:3000'] : '*');
+export function createStudioServer(options = {}) {
+  const PORT = options.port ?? (process.env.PORT || 3000);
+  const HOST = options.host ?? '127.0.0.1';
+  const dataRoot = options.dataRoot || process.cwd();
+  const publicDir = path.resolve(__dirname, '..', 'public');
 
-const io = new SocketIOServer(server, {
-  cors: {
-    origin: allowedOrigins,
-    methods: ['GET', 'POST']
-  }
-});
+  const app = express();
+  const server = http.createServer(app);
 
-const PORT = process.env.PORT || 3000;
-const publicDir = path.resolve(process.cwd(), 'src', 'public');
+  const allowedOrigins = process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim())
+    : (process.env.NODE_ENV === 'production' ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : '*');
 
-// Security & Static Middleware
-app.use(cors({ origin: allowedOrigins }));
-app.use(express.json());
-
-// Optional Studio API Key Protection (set STUDIO_API_KEY in environment for secure remote deployments)
-const STUDIO_API_KEY = process.env.STUDIO_API_KEY;
-if (STUDIO_API_KEY) {
-  app.use('/api', (req, res, next) => {
-    const key = req.headers['authorization'] || req.headers['x-api-key'] || req.query.apiKey;
-    if (key === STUDIO_API_KEY || key === `Bearer ${STUDIO_API_KEY}`) {
-      return next();
+  const io = new SocketIOServer(server, {
+    cors: {
+      origin: allowedOrigins,
+      methods: ['GET', 'POST']
     }
-    return res.status(401).json({ error: 'Unauthorized: Invalid or missing STUDIO_API_KEY' });
   });
-}
 
-app.use(express.static(publicDir));
+  app.use(cors({ origin: allowedOrigins }));
+  app.use(express.json());
 
-// Initialize Core Managers
-const sessionManager = new SessionManager();      // Baileys — fast broadcast (headless fallback)
-const actionDispatcher = new ActionDispatcher(sessionManager);
-const puppeteerFleet = new PuppeteerFleet();      // Real WhatsApp Web sessions (Puppeteer)
-const adbBridge = new AdbFleetBridge();           // Real WhatsApp Mobile sessions (BlueStacks / ADB)
+  const STUDIO_API_KEY = process.env.STUDIO_API_KEY;
+  if (STUDIO_API_KEY) {
+    app.use('/api', (req, res, next) => {
+      const key = req.headers['authorization'] || req.headers['x-api-key'] || req.query.apiKey;
+      if (key === STUDIO_API_KEY || key === `Bearer ${STUDIO_API_KEY}`) {
+        return next();
+      }
+      return res.status(401).json({ error: 'Unauthorized: Invalid or missing STUDIO_API_KEY' });
+    });
+  }
 
-// Start ADB background live screen capture (900ms tick, FFmpeg JPEG compressed)
-adbBridge.startStreaming(900);
+  app.use(express.static(publicDir));
 
-// Setup Socket.io real-time layer
-setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, STUDIO_API_KEY);
+  // Initialize Core Managers
+  const sessionManager = new SessionManager({
+    sessionsDir: path.join(dataRoot, 'sessions', 'baileys')
+  });
+  const actionDispatcher = new ActionDispatcher(sessionManager);
+  const puppeteerFleet = new PuppeteerFleet();
+  const adbBridge = new AdbFleetBridge();
+
+  adbBridge.startStreaming(900);
+  setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, STUDIO_API_KEY);
 
 // Health & Diagnostics
 app.get('/api/health', (req, res) => {
@@ -336,25 +339,44 @@ app.post('/api/actions/react', async (req, res) => {
   }
 });
 
-// Fallback to index.html
-app.get('*', (req, res) => {
-  res.sendFile(path.join(publicDir, 'index.html'));
-});
+  // Fallback to index.html
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
 
-// Graceful shutdown for scrcpy streams & ADB port forwards
-function shutdownGracefully() {
-  adbBridge.destroy();
-  process.exit(0);
+  return {
+    app,
+    server,
+    io,
+    adbBridge,
+    sessionManager,
+    puppeteerFleet,
+    start: () =>
+      new Promise((resolve) => {
+        server.listen(PORT, HOST, async () => {
+          const addr = server.address();
+          const actualPort = typeof addr === 'object' && addr ? addr.port : PORT;
+          console.log(`[WtspWizard] Embedded controller running at http://${HOST}:${actualPort}`);
+          await sessionManager.restoreSavedSessions().catch(() => {});
+          resolve(actualPort);
+        });
+      }),
+    stop: async () => {
+      adbBridge.destroy();
+      try { await puppeteerFleet.closeAllSessions(); } catch {}
+      await new Promise((resolve) => server.close(() => resolve()));
+    }
+  };
 }
-process.on('SIGINT', shutdownGracefully);
-process.on('SIGTERM', shutdownGracefully);
 
-// Start Server
-server.listen(PORT, async () => {
-  console.log(`\n======================================================`);
-  console.log(`🧙‍♂️ Wtsp Wizard Server running at: http://localhost:${PORT}`);
-  console.log(`======================================================\n`);
-
-  // Restore any persistent sessions saved on disk
-  await sessionManager.restoreSavedSessions();
-});
+const isDirectEntry = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isDirectEntry) {
+  const instance = createStudioServer({ host: '0.0.0.0' });
+  const shutdownGracefully = async () => {
+    await instance.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdownGracefully);
+  process.on('SIGTERM', shutdownGracefully);
+  instance.start();
+}
