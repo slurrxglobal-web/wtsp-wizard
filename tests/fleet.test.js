@@ -106,10 +106,16 @@ test('AdbFleetBridge manages 20 USB phones, mirrors actions, and enforces bounde
   await bridge.singleTap('PHONE_05', 25, 25);
   assert.equal(calls.filter(c => c.includes('tap')).length, 1);
 
-  // Mirror swipe & text
+  // Mirror swipe & text & long-press
   calls.length = 0;
   await bridge.mirrorSwipe(50, 70, 50, 30, 200);
   assert.equal(calls.filter(c => c.includes('swipe')).length, 20);
+
+  calls.length = 0;
+  await bridge.mirrorLongPress(50, 50, 700);
+  const lpCalls = calls.filter(c => c.includes('swipe'));
+  assert.equal(lpCalls.length, 20);
+  assert.deepEqual(lpCalls[0].slice(-5), ['540', '1200', '540', '1200', '700']);
 
   calls.length = 0;
   await bridge.mirrorText('hello world!');

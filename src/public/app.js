@@ -16,6 +16,7 @@ let isFollowMouseEnabled = true;      // Master cursor mirroring toggle
 let draggedId            = null;      // Drag and drop tracking (works for both modes)
 
 let lastAdbScreenshots    = new Map(); // serial -> dataUrl
+let lastAdbBinaryFrames   = new Map(); // serial -> ArrayBuffer (JPEG)
 let lastPuppetScreenshots = new Map(); // id -> dataUrl
 
 function escapeHtml(str) {
@@ -91,10 +92,50 @@ const masterStudioModalEl       = document.getElementById('masterStudioModal');
 const closeMasterStudioBtn      = document.getElementById('closeMasterStudioBtn');
 const masterFocusTitleEl        = document.getElementById('masterFocusTitle');
 const masterStudioViewportEl    = document.getElementById('masterStudioViewport');
+const masterStudioCanvasEl      = document.getElementById('masterStudioCanvas');
 const masterStudioScreenEl      = document.getElementById('masterStudioScreen');
 const masterStudioPlaceholderEl = document.getElementById('masterStudioPlaceholder');
 const masterModalGhostCursorEl  = document.getElementById('masterModalGhostCursor');
+const masterTouchRingEl         = document.getElementById('masterTouchRing');
 const modalAndroidNavEl         = document.getElementById('modalAndroidNav');
+
+function getActiveAndroidMediaEl(serial) {
+  const canvas = document.getElementById(`adb-canvas-${serial}`);
+  if (canvas && canvas.style.display !== 'none' && canvas.offsetWidth > 0) return canvas;
+  return document.getElementById(`adb-screen-${serial}`);
+}
+
+function getActiveMasterMediaEl() {
+  if (masterStudioCanvasEl && masterStudioCanvasEl.style.display !== 'none' && masterStudioCanvasEl.offsetWidth > 0) {
+    return masterStudioCanvasEl;
+  }
+  return masterStudioScreenEl;
+}
+
+async function drawJpegBufferToCanvas(canvas, buf) {
+  if (!canvas || !buf) return;
+  try {
+    const blob = new Blob([buf], { type: 'image/jpeg' });
+    const bitmap = await createImageBitmap(blob);
+    if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+    }
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+  } catch {}
+}
+
+function setSlaveCursorsState(stateClass, enabled) {
+  document.querySelectorAll('.ghost-cursor').forEach(c => {
+    const card = c.closest('.device-card');
+    const currentMasterId = (currentFleetMode === 'android') ? `device-card-${masterAdbSerial}` : `device-card-${masterSessionId}`;
+    if (card && card.id !== currentMasterId) {
+      c.classList.toggle(stateClass, enabled);
+    }
+  });
+}
 
 // ── 1. Accurate Coordinates Helper ──────────────────────────────────────────
 function calculateAccurateCoordinates(event, containerEl, imgEl, nativeWidth = 1080, nativeHeight = 1920) {
@@ -345,6 +386,12 @@ function renderAndroidGrid() {
 
       <div class="phone-screen-viewport adb-viewport" id="viewport-${safeSerial}" data-serial="${safeSerial}" style="aspect-ratio: 9/16;">
         <div class="ghost-cursor" id="cursor-${safeSerial}"></div>
+        <div class="touch-hold-ring" id="hold-ring-${safeSerial}"></div>
+        <canvas
+          id="adb-canvas-${safeSerial}"
+          class="android-screen-img"
+          style="display: none;"
+        ></canvas>
         <img
           id="adb-screen-${safeSerial}"
           class="android-screen-img"
@@ -382,6 +429,19 @@ function renderAndroidGrid() {
     `;
 
     phoneFarmGridEl.appendChild(card);
+
+    const cachedBin = lastAdbBinaryFrames.get(dev.serial);
+    if (cachedBin) {
+      const c = document.getElementById(`adb-canvas-${dev.serial}`);
+      const p = document.getElementById(`adb-placeholder-${dev.serial}`);
+      const i = document.getElementById(`adb-screen-${dev.serial}`);
+      if (c) {
+        c.style.display = 'block';
+        if (i) i.style.display = 'none';
+        if (p) p.style.display = 'none';
+        drawJpegBufferToCanvas(c, cachedBin);
+      }
+    }
   });
 
   attachAndroidInteractiveEvents();
@@ -508,6 +568,19 @@ function renderPuppetGrid() {
     `;
 
     phoneFarmGridEl.appendChild(card);
+
+    const cachedBin = lastAdbBinaryFrames.get(dev.serial);
+    if (cachedBin) {
+      const c = document.getElementById(`adb-canvas-${dev.serial}`);
+      const p = document.getElementById(`adb-placeholder-${dev.serial}`);
+      const i = document.getElementById(`adb-screen-${dev.serial}`);
+      if (c) {
+        c.style.display = 'block';
+        if (i) i.style.display = 'none';
+        if (p) p.style.display = 'none';
+        drawJpegBufferToCanvas(c, cachedBin);
+      }
+    }
   });
 
   attachPuppetInteractiveEvents();
@@ -564,35 +637,89 @@ function attachAndroidInteractiveEvents() {
     });
   });
 
-  // Tap, Drag-Swipe & Wheel-Scroll on Android Viewport
+  // Tap, Press & Hold (Long Press), Drag-Swipe & Wheel-Scroll on Android Viewport
   document.querySelectorAll('.adb-viewport').forEach(vp => {
     const serial = vp.getAttribute('data-serial');
     const dev = adbDevices.get(serial);
     const nativeW = dev?.resolution?.width || 1080;
     const nativeH = dev?.resolution?.height || 1920;
+    const ringEl = document.getElementById(`hold-ring-${serial}`);
 
     let pointerStart = null;
+    let holdTimer = null;
+    let isHolding = false;
+
+    const clearPressVisuals = () => {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      isHolding = false;
+      vp.classList.remove('is-pressing', 'is-holding');
+      if (ringEl) ringEl.classList.remove('active', 'holding');
+      if (serial === masterAdbSerial) {
+        setSlaveCursorsState('is-pressing', false);
+        setSlaveCursorsState('is-holding', false);
+      }
+    };
 
     vp.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      const img = document.getElementById(`adb-screen-${serial}`);
-      const coords = calculateAccurateCoordinates(e, vp, img, nativeW, nativeH);
+      const mediaEl = getActiveAndroidMediaEl(serial);
+      const coords = calculateAccurateCoordinates(e, vp, mediaEl, nativeW, nativeH);
       pointerStart = { clientX: e.clientX, clientY: e.clientY, time: Date.now(), ...coords };
+      isHolding = false;
+
+      vp.classList.add('is-pressing');
+      if (serial === masterAdbSerial) setSlaveCursorsState('is-pressing', true);
+
+      if (ringEl) {
+        const vpRect = vp.getBoundingClientRect();
+        ringEl.style.left = `${((e.clientX - vpRect.left) / vpRect.width) * 100}%`;
+        ringEl.style.top  = `${((e.clientY - vpRect.top) / vpRect.height) * 100}%`;
+        ringEl.classList.remove('holding');
+        ringEl.classList.add('active');
+      }
+
+      holdTimer = setTimeout(() => {
+        if (!pointerStart) return;
+        isHolding = true;
+        vp.classList.add('is-holding');
+        if (ringEl) {
+          ringEl.classList.remove('active');
+          ringEl.classList.add('holding');
+        }
+        if (serial === masterAdbSerial) setSlaveCursorsState('is-holding', true);
+      }, 320);
+    });
+
+    vp.addEventListener('pointermove', (e) => {
+      if (!pointerStart) return;
+      if (Math.hypot(e.clientX - pointerStart.clientX, e.clientY - pointerStart.clientY) > 12) {
+        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+        isHolding = false;
+        vp.classList.remove('is-holding');
+        if (ringEl) ringEl.classList.remove('holding', 'active');
+        if (serial === masterAdbSerial) setSlaveCursorsState('is-holding', false);
+      }
     });
 
     vp.addEventListener('pointerup', (e) => {
       if (!pointerStart) return;
+      const heldMs = Date.now() - pointerStart.time;
       const dx = e.clientX - pointerStart.clientX;
       const dy = e.clientY - pointerStart.clientY;
       const dist = Math.hypot(dx, dy);
-      const img = document.getElementById(`adb-screen-${serial}`);
-      const endCoords = calculateAccurateCoordinates(e, vp, img, nativeW, nativeH);
+      const mediaEl = getActiveAndroidMediaEl(serial);
+      const endCoords = calculateAccurateCoordinates(e, vp, mediaEl, nativeW, nativeH);
+      const startCopy = pointerStart;
+      const wasHold = isHolding || heldMs >= 450;
+
+      pointerStart = null;
+      clearPressVisuals();
 
       if (dist > 12) {
-        const durationMs = Math.max(150, Math.min(600, Date.now() - pointerStart.time));
+        const durationMs = Math.max(120, Math.min(550, heldMs));
         if (serial === masterAdbSerial) {
           socket.emit('adb_swipe', {
-            x1Pct: pointerStart.xPct, y1Pct: pointerStart.yPct,
+            x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
             x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
             durationMs
           });
@@ -600,10 +727,19 @@ function attachAndroidInteractiveEvents() {
         } else {
           socket.emit('adb_single_swipe', {
             serial,
-            x1Pct: pointerStart.xPct, y1Pct: pointerStart.yPct,
+            x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
             x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
             durationMs
           });
+        }
+      } else if (wasHold) {
+        const holdDur = Math.max(550, Math.min(1800, heldMs));
+        if (serial === masterAdbSerial) {
+          socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
+          logFeed(`✊ Master Press & Hold (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Mirrored`);
+        } else {
+          socket.emit('adb_single_long_press', { serial, xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
+          logFeed(`✊ Single Press & Hold on [${serial}]`);
         }
       } else {
         if (serial === masterAdbSerial) {
@@ -614,10 +750,10 @@ function attachAndroidInteractiveEvents() {
           logFeed(`Single tap on [${serial}] (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
         }
       }
-      pointerStart = null;
     });
 
-    vp.addEventListener('pointercancel', () => { pointerStart = null; });
+    vp.addEventListener('pointercancel', () => { pointerStart = null; clearPressVisuals(); });
+    vp.addEventListener('pointerleave', () => { if (!pointerStart) clearPressVisuals(); });
 
     vp.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -800,16 +936,24 @@ function openMasterStudio() {
       : `Master WhatsApp Studio [${activeMaster.toUpperCase()}]`;
   }
 
+  const cachedBin = (currentFleetMode === 'android') ? lastAdbBinaryFrames.get(activeMaster) : null;
   const cachedFrame = (currentFleetMode === 'android')
     ? lastAdbScreenshots.get(activeMaster)
     : lastPuppetScreenshots.get(activeMaster);
 
-  if (masterStudioScreenEl && masterStudioPlaceholderEl) {
-    if (cachedFrame) {
+  if (masterStudioCanvasEl && masterStudioScreenEl && masterStudioPlaceholderEl) {
+    if (cachedBin) {
+      masterStudioScreenEl.style.display = 'none';
+      masterStudioCanvasEl.style.display = 'block';
+      masterStudioPlaceholderEl.style.display = 'none';
+      drawJpegBufferToCanvas(masterStudioCanvasEl, cachedBin);
+    } else if (cachedFrame) {
+      masterStudioCanvasEl.style.display = 'none';
       masterStudioScreenEl.src = cachedFrame;
       masterStudioScreenEl.style.display = 'block';
       masterStudioPlaceholderEl.style.display = 'none';
     } else {
+      masterStudioCanvasEl.style.display = 'none';
       masterStudioScreenEl.src = '';
       masterStudioScreenEl.style.display = 'none';
       masterStudioPlaceholderEl.style.display = 'flex';
@@ -832,17 +976,62 @@ function closeMasterStudio() {
 if (openMasterStudioBtn) openMasterStudioBtn.addEventListener('click', openMasterStudio);
 if (closeMasterStudioBtn) closeMasterStudioBtn.addEventListener('click', closeMasterStudio);
 
-// Tap / Drag-Swipe / Wheel mirroring inside Master Studio Modal
+// Tap / Press & Hold / Drag-Swipe / Wheel mirroring inside Master Studio Modal
 if (masterStudioViewportEl) {
   let modalPointerStart = null;
+  let modalHoldTimer = null;
+  let modalIsHolding = false;
+
+  const clearModalPress = () => {
+    if (modalHoldTimer) { clearTimeout(modalHoldTimer); modalHoldTimer = null; }
+    modalIsHolding = false;
+    masterStudioViewportEl.classList.remove('is-pressing', 'is-holding');
+    if (masterTouchRingEl) masterTouchRingEl.classList.remove('active', 'holding');
+    setSlaveCursorsState('is-pressing', false);
+    setSlaveCursorsState('is-holding', false);
+  };
 
   masterStudioViewportEl.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || currentFleetMode !== 'android' || !masterAdbSerial) return;
     const dev = adbDevices.get(masterAdbSerial);
     const nativeW = dev?.resolution?.width || 1080;
     const nativeH = dev?.resolution?.height || 1920;
-    const coords = calculateAccurateCoordinates(e, masterStudioViewportEl, masterStudioScreenEl, nativeW, nativeH);
+    const coords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
     modalPointerStart = { clientX: e.clientX, clientY: e.clientY, time: Date.now(), ...coords };
+    modalIsHolding = false;
+
+    masterStudioViewportEl.classList.add('is-pressing');
+    setSlaveCursorsState('is-pressing', true);
+
+    if (masterTouchRingEl) {
+      const vpRect = masterStudioViewportEl.getBoundingClientRect();
+      masterTouchRingEl.style.left = `${((e.clientX - vpRect.left) / vpRect.width) * 100}%`;
+      masterTouchRingEl.style.top  = `${((e.clientY - vpRect.top) / vpRect.height) * 100}%`;
+      masterTouchRingEl.classList.remove('holding');
+      masterTouchRingEl.classList.add('active');
+    }
+
+    modalHoldTimer = setTimeout(() => {
+      if (!modalPointerStart) return;
+      modalIsHolding = true;
+      masterStudioViewportEl.classList.add('is-holding');
+      if (masterTouchRingEl) {
+        masterTouchRingEl.classList.remove('active');
+        masterTouchRingEl.classList.add('holding');
+      }
+      setSlaveCursorsState('is-holding', true);
+    }, 320);
+  });
+
+  masterStudioViewportEl.addEventListener('pointermove', (e) => {
+    if (!modalPointerStart) return;
+    if (Math.hypot(e.clientX - modalPointerStart.clientX, e.clientY - modalPointerStart.clientY) > 12) {
+      if (modalHoldTimer) { clearTimeout(modalHoldTimer); modalHoldTimer = null; }
+      modalIsHolding = false;
+      masterStudioViewportEl.classList.remove('is-holding');
+      if (masterTouchRingEl) masterTouchRingEl.classList.remove('holding', 'active');
+      setSlaveCursorsState('is-holding', false);
+    }
   });
 
   masterStudioViewportEl.addEventListener('pointerup', (e) => {
@@ -851,25 +1040,37 @@ if (masterStudioViewportEl) {
       const dev = adbDevices.get(masterAdbSerial);
       const nativeW = dev?.resolution?.width || 1080;
       const nativeH = dev?.resolution?.height || 1920;
+      const heldMs = Date.now() - modalPointerStart.time;
       const dx = e.clientX - modalPointerStart.clientX;
       const dy = e.clientY - modalPointerStart.clientY;
-      const endCoords = calculateAccurateCoordinates(e, masterStudioViewportEl, masterStudioScreenEl, nativeW, nativeH);
+      const endCoords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
+      const startCopy = modalPointerStart;
+      const wasHold = modalIsHolding || heldMs >= 450;
+
+      modalPointerStart = null;
+      clearModalPress();
 
       if (Math.hypot(dx, dy) > 12) {
-        const durationMs = Math.max(150, Math.min(600, Date.now() - modalPointerStart.time));
+        const durationMs = Math.max(120, Math.min(550, heldMs));
         socket.emit('adb_swipe', {
-          x1Pct: modalPointerStart.xPct, y1Pct: modalPointerStart.yPct,
+          x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
           x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
           durationMs
         });
         logFeed(`🎯 Master Studio Swipe -> Mirrored to all Android phones`);
+      } else if (wasHold) {
+        const holdDur = Math.max(550, Math.min(1800, heldMs));
+        socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
+        logFeed(`✊ Master Studio Press & Hold (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Mirrored`);
       } else {
         socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
         logFeed(`🎯 Master Studio Tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) -> Replicating to all Android phones`);
       }
-      modalPointerStart = null;
     }
   });
+
+  masterStudioViewportEl.addEventListener('pointercancel', () => { modalPointerStart = null; clearModalPress(); });
+  masterStudioViewportEl.addEventListener('pointerleave', () => { if (!modalPointerStart) clearModalPress(); });
 
   masterStudioViewportEl.addEventListener('click', (e) => {
     if (currentFleetMode === 'puppeteer') {
@@ -1117,6 +1318,9 @@ socket.on('adb_devices_update', (devices) => {
   for (const serial of lastAdbScreenshots.keys()) {
     if (!adbDevices.has(serial)) lastAdbScreenshots.delete(serial);
   }
+  for (const serial of lastAdbBinaryFrames.keys()) {
+    if (!adbDevices.has(serial)) lastAdbBinaryFrames.delete(serial);
+  }
   renderDeviceGrid();
   logFeed(`Android Fleet updated: ${adbDevices.size} USB/ADB phone(s).`);
 });
@@ -1134,7 +1338,43 @@ socket.on('adb_connect_result', (res) => {
 });
 
 const pendingAdbFrames = new Map();
+const pendingBinaryFrames = new Map();
 let adbFrameRafPending = false;
+let binaryFrameRafPending = false;
+
+socket.on('adb_frame', ({ serial, data }) => {
+  lastAdbBinaryFrames.set(serial, data);
+  pendingBinaryFrames.set(serial, data);
+
+  if (!binaryFrameRafPending) {
+    binaryFrameRafPending = true;
+    requestAnimationFrame(() => {
+      binaryFrameRafPending = false;
+      for (const [s, buf] of pendingBinaryFrames) {
+        const canvas = document.getElementById(`adb-canvas-${s}`);
+        const img = document.getElementById(`adb-screen-${s}`);
+        const placeholder = document.getElementById(`adb-placeholder-${s}`);
+
+        if (canvas) {
+          canvas.style.display = 'block';
+          if (img) img.style.display = 'none';
+          if (placeholder) placeholder.style.display = 'none';
+          drawJpegBufferToCanvas(canvas, buf);
+        }
+
+        if (s === masterAdbSerial && currentFleetMode === 'android' && isMasterModalOpen) {
+          if (masterStudioCanvasEl) {
+            masterStudioCanvasEl.style.display = 'block';
+            if (masterStudioScreenEl) masterStudioScreenEl.style.display = 'none';
+            if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
+            drawJpegBufferToCanvas(masterStudioCanvasEl, buf);
+          }
+        }
+      }
+      pendingBinaryFrames.clear();
+    });
+  }
+});
 
 socket.on('adb_screenshot', ({ serial, screenshot }) => {
   lastAdbScreenshots.set(serial, screenshot);
@@ -1145,12 +1385,14 @@ socket.on('adb_screenshot', ({ serial, screenshot }) => {
     requestAnimationFrame(() => {
       adbFrameRafPending = false;
       for (const [s, frame] of pendingAdbFrames) {
+        const canvas = document.getElementById(`adb-canvas-${s}`);
         const img = document.getElementById(`adb-screen-${s}`);
         const placeholder = document.getElementById(`adb-placeholder-${s}`);
 
         if (img) {
           img.src = frame;
           img.style.display = 'block';
+          if (canvas) canvas.style.display = 'none';
           if (placeholder) placeholder.style.display = 'none';
         }
 
@@ -1158,6 +1400,7 @@ socket.on('adb_screenshot', ({ serial, screenshot }) => {
           if (masterStudioScreenEl) {
             masterStudioScreenEl.src = frame;
             masterStudioScreenEl.style.display = 'block';
+            if (masterStudioCanvasEl) masterStudioCanvasEl.style.display = 'none';
           }
           if (masterStudioPlaceholderEl) {
             masterStudioPlaceholderEl.style.display = 'none';

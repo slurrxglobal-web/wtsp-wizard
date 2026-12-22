@@ -39,6 +39,10 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       io.emit('adb_screenshot', { serial, screenshot });
     });
 
+    adbBridge.on('frame_binary', ({ serial, data }) => {
+      io.emit('adb_frame', { serial, data });
+    });
+
     adbBridge.on('master_changed', (masterSerial) => {
       io.emit('adb_master_changed', { masterSerial });
     });
@@ -230,6 +234,14 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
 
     socket.on('adb_single_swipe', async ({ serial, x1Pct, y1Pct, x2Pct, y2Pct, durationMs }) => {
       if (adbBridge && serial) await adbBridge.singleSwipe(serial, x1Pct, y1Pct, x2Pct, y2Pct, durationMs);
+    });
+
+    socket.on('adb_long_press', async ({ xPct, yPct, durationMs }) => {
+      if (adbBridge) await adbBridge.mirrorLongPress(xPct, yPct, durationMs);
+    });
+
+    socket.on('adb_single_long_press', async ({ serial, xPct, yPct, durationMs }) => {
+      if (adbBridge && serial) await adbBridge.singleLongPress(serial, xPct, yPct, durationMs);
     });
 
     socket.on('adb_launch_wa', async (payload = {}) => {

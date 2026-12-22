@@ -993,29 +993,104 @@ label {
   flex-direction: column;
 }
 
-/* Virtual Replicated Ghost Cursor */
+/* Virtual Replicated Ghost Cursor (Hand / Touch Indicator) */
 .ghost-cursor {
   position: absolute;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 12px var(--accent), 0 0 3px #ffffff;
+  width: 22px;
+  height: 22px;
   pointer-events: none;
   z-index: 100;
-  transform: translate(-50%, -50%);
+  transform: translate(-35%, -15%);
   display: none;
-  transition: left 0.08s linear, top 0.08s linear, opacity 0.2s;
+  transition: left 0.06s linear, top 0.06s linear, transform 0.12s ease;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85));
+}
+
+.ghost-cursor::before {
+  content: '👆';
+  font-size: 16px;
+  line-height: 1;
+  display: block;
 }
 
 .ghost-cursor.visible {
   display: block;
-  animation: cursorPulse 1.5s infinite;
 }
 
-@keyframes cursorPulse {
-  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.9; }
-  50% { transform: translate(-50%, -50%) scale(1.3); opacity: 1; }
+.ghost-cursor.is-pressing {
+  transform: translate(-35%, -15%) scale(0.88);
+}
+
+.ghost-cursor.is-holding::before {
+  content: '✊';
+}
+
+.ghost-cursor.is-holding::after {
+  content: '';
+  position: absolute;
+  left: 35%;
+  top: 15%;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.2);
+  transform: translate(-50%, -50%);
+  animation: holdRingPulse 0.8s ease-out infinite;
+}
+
+/* Press & Hold Visual Symbol on Master Viewport */
+.touch-hold-ring {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2.5px solid #25d366;
+  background: rgba(37, 211, 102, 0.18);
+  box-shadow: 0 0 18px rgba(37, 211, 102, 0.55);
+  pointer-events: none;
+  z-index: 110;
+  transform: translate(-50%, -50%) scale(0.8);
+  display: none;
+}
+
+.touch-hold-ring.active {
+  display: block;
+  animation: tapRipple 0.35s ease-out forwards;
+}
+
+.touch-hold-ring.holding {
+  display: block;
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.22);
+  box-shadow: 0 0 22px rgba(245, 158, 11, 0.7);
+  animation: holdRingPulse 0.75s ease-in-out infinite;
+}
+
+.touch-hold-ring.holding::after {
+  content: 'HOLD';
+  position: absolute;
+  top: -20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #f59e0b;
+  color: #000;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  letter-spacing: 0.5px;
+}
+
+@keyframes tapRipple {
+  0% { transform: translate(-50%, -50%) scale(0.5); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1.15); opacity: 0.85; }
+}
+
+@keyframes holdRingPulse {
+  0%, 100% { transform: translate(-50%, -50%) scale(0.92); opacity: 0.9; }
+  50% { transform: translate(-50%, -50%) scale(1.25); opacity: 1; }
 }
 
 /* Phone System Status Bar (Clock, WiFi, Battery) */
@@ -1457,7 +1532,20 @@ label {
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.05);
-  cursor: crosshair;
+  cursor: grab;
+}
+
+.master-viewport-wrap.is-pressing,
+.adb-viewport.is-pressing,
+.android-viewport.is-pressing,
+.puppet-viewport.is-pressing {
+  cursor: grabbing;
+}
+
+.master-viewport-wrap.is-holding,
+.adb-viewport.is-holding,
+.android-viewport.is-holding {
+  cursor: cell;
 }
 
 .master-stream-img {
@@ -1658,10 +1746,15 @@ label {
   user-select: none;
 }
 
+.adb-viewport,
 .android-viewport {
   touch-action: none;
   user-select: none;
-  cursor: crosshair;
+  cursor: grab;
+}
+
+.puppet-viewport {
+  cursor: grab;
 }
 
 /* Android Quick Mirror & Wi-Fi Toolbar */

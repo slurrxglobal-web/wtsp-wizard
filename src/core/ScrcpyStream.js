@@ -74,11 +74,11 @@ export class ScrcpyDeviceStream extends EventEmitter {
     if (this.stopped) return;
 
     // 3. Start FFmpeg low-latency H.264 -> MJPEG decoder
-    const quality = this.isMaster ? '5' : '7';
+    const quality = this.isMaster ? '4' : '7';
     this.ffProc = spawn('ffmpeg', [
       '-hide_banner', '-loglevel', 'error',
       '-threads', '1',
-      '-f', 'h264', '-probesize', '16384', '-analyzeduration', '100000', '-i', 'pipe:0',
+      '-f', 'h264', '-probesize', '16384', '-analyzeduration', '80000', '-i', 'pipe:0',
       '-threads', '1',
       '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', quality, '-flush_packets', '1', 'pipe:1'
     ], { windowsHide: true });
@@ -95,10 +95,10 @@ export class ScrcpyDeviceStream extends EventEmitter {
         if (start === -1) break;
         const end = jpegBuf.indexOf(JPEG_EOI, start + 2);
         if (end === -1) break;
-        const frame = jpegBuf.subarray(start, end + 2);
+        const frame = Buffer.from(jpegBuf.subarray(start, end + 2));
         jpegBuf = jpegBuf.subarray(end + 2);
         this.frameCount++;
-        this.emit('frame', `data:image/jpeg;base64,${frame.toString('base64')}`);
+        this.emit('frame_binary', frame);
       }
       // Safety cap against unbounded buffer growth
       if (jpegBuf.length > 2 * 1024 * 1024) {
@@ -106,10 +106,10 @@ export class ScrcpyDeviceStream extends EventEmitter {
       }
     });
 
-    // 4. Launch scrcpy-server on device
+    // 4. Launch scrcpy-server on device (Master: 720p @ 45fps; Slaves: 360p @ 10fps)
     const maxSize = this.isMaster ? '720' : '360';
-    const maxFps = this.isMaster ? '20' : '8';
-    const bitRate = this.isMaster ? '2000000' : '600000';
+    const maxFps = this.isMaster ? '45' : '10';
+    const bitRate = this.isMaster ? '3500000' : '700000';
 
     this.srvProc = spawn(this.adbExe, [
       '-s', this.serial, 'shell',

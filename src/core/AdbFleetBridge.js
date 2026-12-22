@@ -46,6 +46,8 @@ export class AdbFleetBridge extends EventEmitter {
     this.daemonStarted = false;
     this.scrcpyStreams = new Map();
     this.scrcpyRetryAfter = new Map(); // serial -> timestamp
+    this.shellProcs = new Map(); // serial -> persistent `adb shell` child_process
+    this.usePersistentShell = !options.skipInit && this.adbExe !== 'mock-adb';
     this.nextScrcpyPort = SCRCPY_BASE_PORT;
     this.hasScrcpy = !options.disableScrcpy && Boolean(ScrcpyDeviceStream.findServerBinary());
 
@@ -204,6 +206,7 @@ export class AdbFleetBridge extends EventEmitter {
       for (const [serial] of this.devices) {
         if (!foundSerials.has(serial)) {
           this._stopScrcpyStream(serial);
+          this._closeShellProc(serial);
           this.scrcpyRetryAfter.delete(serial);
           this.devices.delete(serial);
           changed = true;
@@ -308,6 +311,45 @@ export class AdbFleetBridge extends EventEmitter {
     };
   }
 
+  _getOrSpawnShell(serial) {
+    let proc = this.shellProcs.get(serial);
+    if (proc && !proc.killed && proc.stdin && proc.stdin.writable) {
+      return proc;
+    }
+    proc = spawn(this.adbExe, ['-s', serial, 'shell'], { windowsHide: true });
+    proc.stdin.on('error', () => {});
+    proc.stdout.resume();
+    proc.stderr.resume();
+    proc.on('close', () => {
+      if (this.shellProcs.get(serial) === proc) {
+        this.shellProcs.delete(serial);
+      }
+    });
+    this.shellProcs.set(serial, proc);
+    return proc;
+  }
+
+  _closeShellProc(serial) {
+    const proc = this.shellProcs.get(serial);
+    if (proc) {
+      try { proc.kill(); } catch {}
+      this.shellProcs.delete(serial);
+    }
+  }
+
+  async _execShellInput(serial, args) {
+    if (this.usePersistentShell) {
+      try {
+        const proc = this._getOrSpawnShell(serial);
+        if (proc && proc.stdin && proc.stdin.writable) {
+          proc.stdin.write(`${args.join(' ')}\n`);
+          return;
+        }
+      } catch {}
+    }
+    await this._runAdbArgs(['-s', serial, 'shell', ...args]);
+  }
+
   /**
    * Single Tap on a specific Android device (No Mirroring)
    */
@@ -317,7 +359,7 @@ export class AdbFleetBridge extends EventEmitter {
     const { x, y } = this._pctToCoords(dev, xPct, yPct);
 
     try {
-      await this._runAdbArgs(['-s', serial, 'shell', 'input', 'tap', String(x), String(y)]);
+      await this._execShellInput(serial, ['input', 'tap', String(x), String(y)]);
       this.schedulePostActionCapture(serial);
       return { success: true, serial, x, y };
     } catch (err) {
@@ -341,11 +383,52 @@ export class AdbFleetBridge extends EventEmitter {
         if (!dev) return;
         const { x, y } = this._pctToCoords(dev, xPct, yPct);
         try {
-          await this._runAdbArgs(['-s', serial, 'shell', 'input', 'tap', String(x), String(y)]);
+          await this._execShellInput(serial, ['input', 'tap', String(x), String(y)]);
         } catch {}
       })
     );
 
+    this.schedulePostActionCapture(this.masterSerial);
+    return { success: true };
+  }
+
+  /**
+   * Single Long Press (Press & Hold) on a specific Android device
+   */
+  async singleLongPress(serial, xPct, yPct, durationMs = 700) {
+    const dev = this.devices.get(serial);
+    if (!dev) return { success: false, message: 'Device not found' };
+    const { x, y } = this._pctToCoords(dev, xPct, yPct);
+    const dur = Math.max(400, Math.min(2500, Math.round(durationMs)));
+    try {
+      await this._execShellInput(serial, ['input', 'swipe', String(x), String(y), String(x), String(y), String(dur)]);
+      this.schedulePostActionCapture(serial);
+      return { success: true, serial, x, y };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  /**
+   * Mirrors Long Press (Press & Hold) across all Android devices
+   */
+  async mirrorLongPress(xPct, yPct, durationMs = 700, targetSerials = null) {
+    const targets = targetSerials && targetSerials.length > 0
+      ? targetSerials
+      : Array.from(this.devices.keys());
+    if (targets.length === 0) return { success: false };
+    const dur = Math.max(400, Math.min(2500, Math.round(durationMs)));
+
+    await Promise.all(
+      targets.map(async (serial) => {
+        const dev = this.devices.get(serial);
+        if (!dev) return;
+        const { x, y } = this._pctToCoords(dev, xPct, yPct);
+        try {
+          await this._execShellInput(serial, ['input', 'swipe', String(x), String(y), String(x), String(y), String(dur)]);
+        } catch {}
+      })
+    );
     this.schedulePostActionCapture(this.masterSerial);
     return { success: true };
   }
@@ -360,8 +443,8 @@ export class AdbFleetBridge extends EventEmitter {
     const p2 = this._pctToCoords(dev, x2Pct, y2Pct);
 
     try {
-      await this._runAdbArgs([
-        '-s', serial, 'shell', 'input', 'swipe',
+      await this._execShellInput(serial, [
+        'input', 'swipe',
         String(p1.x), String(p1.y), String(p2.x), String(p2.y), String(Math.round(durationMs))
       ]);
       this.schedulePostActionCapture(serial);
@@ -388,8 +471,8 @@ export class AdbFleetBridge extends EventEmitter {
         const p1 = this._pctToCoords(dev, x1Pct, y1Pct);
         const p2 = this._pctToCoords(dev, x2Pct, y2Pct);
         try {
-          await this._runAdbArgs([
-            '-s', serial, 'shell', 'input', 'swipe',
+          await this._execShellInput(serial, [
+            'input', 'swipe',
             String(p1.x), String(p1.y), String(p2.x), String(p2.y), String(Math.round(durationMs))
           ]);
         } catch {}
@@ -675,6 +758,10 @@ export class AdbFleetBridge extends EventEmitter {
 
     this.scrcpyStreams.set(serial, stream);
 
+    stream.on('frame_binary', (buf) => {
+      this.emit('frame_binary', { serial, data: buf });
+    });
+
     stream.on('frame', (dataUrl) => {
       this.emit('screenshot', { serial, screenshot: dataUrl });
     });
@@ -760,6 +847,9 @@ export class AdbFleetBridge extends EventEmitter {
 
   destroy() {
     this.stopStreaming();
+    for (const serial of Array.from(this.shellProcs.keys())) {
+      this._closeShellProc(serial);
+    }
     if (this.postActionTimer) {
       clearTimeout(this.postActionTimer);
       this.postActionTimer = null;
