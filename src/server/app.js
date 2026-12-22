@@ -51,11 +51,23 @@ const actionDispatcher = new ActionDispatcher(sessionManager);
 const puppeteerFleet = new PuppeteerFleet();      // Real WhatsApp Web sessions (Puppeteer)
 const adbBridge = new AdbFleetBridge();           // Real WhatsApp Mobile sessions (BlueStacks / ADB)
 
-// Start ADB background live screen capture
-adbBridge.startStreaming(1400);
+// Start ADB background live screen capture (900ms tick, FFmpeg JPEG compressed)
+adbBridge.startStreaming(900);
 
 // Setup Socket.io real-time layer
-setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet);
+setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, STUDIO_API_KEY);
+
+// Health & Diagnostics
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    adbCount: adbBridge.getAllDevices().length,
+    puppetCount: puppeteerFleet.getAllSessions().length,
+    ffmpeg: adbBridge.hasFfmpeg,
+    adbBinary: adbBridge.adbExe
+  });
+});
 
 // ── Puppeteer REST API ──────────────────────────────────────────────────────
 
@@ -116,17 +128,25 @@ app.post('/api/puppet/master', (req, res) => {
 
 // Mirror click (xPct, yPct as 0-100)
 app.post('/api/puppet/click', async (req, res) => {
-  const { masterId, xPct, yPct } = req.body;
-  await puppeteerFleet.mirrorClick(masterId || puppeteerFleet.getMaster(), xPct, yPct);
-  res.json({ success: true });
+  try {
+    const { masterId, xPct, yPct } = req.body;
+    await puppeteerFleet.mirrorClick(masterId || puppeteerFleet.getMaster(), xPct, yPct);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Single click on a specific instance (No mirroring)
 app.post('/api/puppet/single-click', async (req, res) => {
-  const { id, xPct, yPct } = req.body;
-  if (!id) return res.status(400).json({ error: 'id is required' });
-  await puppeteerFleet.singleClick(id, xPct, yPct);
-  res.json({ success: true });
+  try {
+    const { id, xPct, yPct } = req.body;
+    if (!id) return res.status(400).json({ error: 'id is required' });
+    await puppeteerFleet.singleClick(id, xPct, yPct);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Synchronized Broadcast across all connected instances
@@ -146,10 +166,10 @@ app.get('/api/adb/devices', (req, res) => {
   res.json({ success: true, devices: adbBridge.getAllDevices() });
 });
 
-// Scan for emulator instances and phones
+// Scan for USB phones and emulator instances
 app.post('/api/adb/scan', async (req, res) => {
   try {
-    const devices = await adbBridge.scanDevices();
+    const devices = await adbBridge.scanDevices(true);
     res.json({ success: true, devices });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -158,37 +178,79 @@ app.post('/api/adb/scan', async (req, res) => {
 
 // Mirror tap across all devices
 app.post('/api/adb/tap', async (req, res) => {
-  const { xPct, yPct, targetSerials } = req.body;
-  const result = await adbBridge.mirrorTap(xPct, yPct, targetSerials);
-  res.json(result);
+  try {
+    const { xPct, yPct, targetSerials } = req.body;
+    const result = await adbBridge.mirrorTap(xPct, yPct, targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Single tap on specific device
 app.post('/api/adb/single-tap', async (req, res) => {
-  const { serial, xPct, yPct } = req.body;
-  const result = await adbBridge.singleTap(serial, xPct, yPct);
-  res.json(result);
+  try {
+    const { serial, xPct, yPct } = req.body;
+    const result = await adbBridge.singleTap(serial, xPct, yPct);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Mirror text typing
 app.post('/api/adb/text', async (req, res) => {
-  const { text, targetSerials } = req.body;
-  const result = await adbBridge.mirrorText(text, targetSerials);
-  res.json(result);
+  try {
+    const { text, targetSerials } = req.body;
+    const result = await adbBridge.mirrorText(text, targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Mirror Android key (Back: 4, Home: 3, Enter: 66, AppSwitch: 187)
 app.post('/api/adb/key', async (req, res) => {
-  const { keyCode, targetSerials } = req.body;
-  const result = await adbBridge.mirrorKey(keyCode, targetSerials);
-  res.json(result);
+  try {
+    const { keyCode, targetSerials } = req.body;
+    const result = await adbBridge.mirrorKey(keyCode, targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Launch WhatsApp Mobile App directly
 app.post('/api/adb/launch-wa', async (req, res) => {
-  const { targetSerials } = req.body;
-  const result = await adbBridge.launchWhatsApp(targetSerials);
-  res.json(result);
+  try {
+    const { targetSerials } = req.body;
+    const result = await adbBridge.launchWhatsApp(targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Connect Wi-Fi / TCP ADB device
+app.post('/api/adb/connect', async (req, res) => {
+  try {
+    const { address } = req.body;
+    if (!address) return res.status(400).json({ error: 'address is required' });
+    const result = await adbBridge.connectTcpDevice(address);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Broadcast with Spintax + Jitter across Android fleet
+app.post('/api/adb/broadcast', async (req, res) => {
+  try {
+    const result = await adbBridge.broadcastWhatsApp(req.body);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Set master device

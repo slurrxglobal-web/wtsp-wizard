@@ -1,5 +1,5 @@
 /**
- * AntiBanGuard - Safety, human emulation, and jitter controls for multi-session operations.
+ * AntiBanGuard - Safety, human emulation, proxy rotation, and jitter controls for multi-session operations.
  */
 
 export class AntiBanGuard {
@@ -72,5 +72,44 @@ export class AntiBanGuard {
     }
 
     return null;
+  }
+
+  /**
+   * Proxy rotation: picks a random proxy from the provided list.
+   * @param {Array<string>} proxyList - Array of proxy URLs e.g. ['socks5://1.2.3.4:1080', 'http://5.6.7.8:3128']
+   * @returns {string|null} A randomly selected proxy or null if list is empty
+   */
+  static getRandomProxy(proxyList = []) {
+    if (!proxyList || proxyList.length === 0) return null;
+    return proxyList[Math.floor(Math.random() * proxyList.length)];
+  }
+
+  /**
+   * Warm-up schedule: returns a recommended daily message limit
+   * based on how many days old the account is.
+   * Day 1: 5, Day 2: 15, Day 3: 30, Day 4: 50, Day 5+: 100+
+   * @param {number} accountAgeDays - How many days since the account was first used
+   * @returns {{ maxMessages: number, minDelay: number, maxDelay: number }}
+   */
+  static getWarmUpLimits(accountAgeDays = 1) {
+    const day = Math.max(1, Math.floor(accountAgeDays));
+    if (day <= 1) return { maxMessages: 5,   minDelay: 8000, maxDelay: 15000 };
+    if (day <= 2) return { maxMessages: 15,  minDelay: 5000, maxDelay: 10000 };
+    if (day <= 3) return { maxMessages: 30,  minDelay: 3000, maxDelay: 8000 };
+    if (day <= 4) return { maxMessages: 50,  minDelay: 2000, maxDelay: 5000 };
+    return             { maxMessages: 100, minDelay: 1000, maxDelay: 3000 };
+  }
+
+  /**
+   * Simulates human-like typing speed (characters per second with variance).
+   * @param {number} textLength - Length of the message to type
+   * @returns {number} Estimated typing duration in ms
+   */
+  static estimateTypingDuration(textLength) {
+    // Average human types 4-6 chars/sec with variance
+    const baseSpeed = 4 + Math.random() * 2; // 4-6 chars/sec
+    const baseDuration = (textLength / baseSpeed) * 1000;
+    const variance = baseDuration * (0.1 + Math.random() * 0.2); // 10-30% variance
+    return Math.round(baseDuration + variance);
   }
 }

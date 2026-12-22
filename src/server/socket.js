@@ -1,4 +1,14 @@
-export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet) {
+export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, studioApiKey = null) {
+
+  if (studioApiKey) {
+    io.use((socket, next) => {
+      const token = socket.handshake.auth?.apiKey || socket.handshake.headers['x-api-key'] || socket.handshake.query?.apiKey;
+      if (token === studioApiKey || token === `Bearer ${studioApiKey}`) {
+        return next();
+      }
+      return next(new Error('Unauthorized: Invalid or missing STUDIO_API_KEY'));
+    });
+  }
 
   // ── Baileys (fast broadcast) session events ────────────────────────────────
   sessionManager.on('session_update', (session) => {
@@ -32,6 +42,10 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
     adbBridge.on('master_changed', (masterSerial) => {
       io.emit('adb_master_changed', { masterSerial });
     });
+
+    adbBridge.on('action_started', (data) => io.emit('action_started', data));
+    adbBridge.on('action_progress', (data) => io.emit('action_progress', data));
+    adbBridge.on('action_completed', (data) => io.emit('action_completed', data));
   }
 
   // ── Puppeteer (Real WhatsApp Web) events ──────────────────────────────────
@@ -171,8 +185,18 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
 
     socket.on('adb_scan', async () => {
       if (adbBridge) {
-        const devices = await adbBridge.scanDevices();
+        const devices = await adbBridge.scanDevices(true, true);
         socket.emit('adb_devices_update', devices);
+      }
+    });
+
+    socket.on('adb_connect_tcp', async ({ address }) => {
+      if (!adbBridge) return;
+      try {
+        const result = await adbBridge.connectTcpDevice(address);
+        socket.emit('adb_connect_result', result);
+      } catch (err) {
+        socket.emit('operation_error', { message: `ADB Connect: ${err.message}` });
       }
     });
 
@@ -196,12 +220,36 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       if (adbBridge) await adbBridge.mirrorKey(keyCode);
     });
 
+    socket.on('adb_single_key', async ({ serial, keyCode }) => {
+      if (adbBridge && serial) await adbBridge.singleKey(serial, keyCode);
+    });
+
     socket.on('adb_swipe', async ({ x1Pct, y1Pct, x2Pct, y2Pct, durationMs }) => {
       if (adbBridge) await adbBridge.mirrorSwipe(x1Pct, y1Pct, x2Pct, y2Pct, durationMs);
     });
 
-    socket.on('adb_launch_wa', async () => {
-      if (adbBridge) await adbBridge.launchWhatsApp();
+    socket.on('adb_single_swipe', async ({ serial, x1Pct, y1Pct, x2Pct, y2Pct, durationMs }) => {
+      if (adbBridge && serial) await adbBridge.singleSwipe(serial, x1Pct, y1Pct, x2Pct, y2Pct, durationMs);
+    });
+
+    socket.on('adb_launch_wa', async (payload = {}) => {
+      if (adbBridge) {
+        const targetSerials = payload?.serial ? [payload.serial] : null;
+        await adbBridge.launchWhatsApp(targetSerials);
+      }
+    });
+
+    socket.on('adb_wake_all', async () => {
+      if (adbBridge) await adbBridge.wakeAllScreens();
+    });
+
+    socket.on('adb_broadcast', async (payload) => {
+      if (!adbBridge) return;
+      try {
+        await adbBridge.broadcastWhatsApp(payload);
+      } catch (err) {
+        socket.emit('operation_error', { message: `Android Broadcast: ${err.message}` });
+      }
     });
 
     // ── Baileys session events ──────────────────────────────────────────────

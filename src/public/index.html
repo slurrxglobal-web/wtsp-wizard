@@ -44,8 +44,8 @@
     <div class="nav-actions">
       <!-- Fleet Mode Switcher -->
       <div class="fleet-mode-tabs">
-        <button id="modeAndroidBtn" class="mode-tab-btn active" title="Switch to Real Android / BlueStacks Phone Farm">
-          <span>🤖 BlueStacks / Android</span>
+        <button id="modeAndroidBtn" class="mode-tab-btn active" title="Switch to USB Android Phones / Emulators">
+          <span>📱 USB Android / Farm</span>
           <span id="androidCountBadge" class="mode-tab-badge">0</span>
         </button>
         <button id="modePuppetBtn" class="mode-tab-btn" title="Switch to WhatsApp Web Fleet">
@@ -56,10 +56,13 @@
 
       <!-- Android Specific Actions -->
       <div id="androidHeaderActions" class="header-action-group" style="display: flex; gap: 6px;">
-        <button id="scanAdbBtn" class="btn btn-secondary" title="Scan & Connect BlueStacks or Phone devices">
-          🔍 Scan ADB
+        <button id="scanAdbBtn" class="btn btn-secondary" title="Scan & Connect USB Android Phones or Emulators">
+          🔍 Scan USB / ADB
         </button>
-        <button id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on all Android instances">
+        <button id="wakeAdbBtn" class="btn btn-secondary" title="Wake all connected Android phone screens">
+          ☀️ Wake All
+        </button>
+        <button id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on all Android phones">
           🚀 Open WhatsApp
         </button>
       </div>
@@ -84,7 +87,7 @@
 
       <button id="toggleConsoleBtn" class="btn btn-secondary">
         <span>Console</span>
-        <kbd class="kbd-shortcut">C</kbd>
+        <kbd class="kbd-shortcut">Alt+C</kbd>
       </button>
     </div>
   </header>
@@ -152,8 +155,8 @@
     <div class="main-bar">
       <div class="bar-title">
         <div class="title-with-filters">
-          <h2 id="mainFleetTitle">Real Android Fleet (BlueStacks)</h2>
-          <span class="fleet-hint-pill" id="fleetHintText">Real Android OS &bull; SMS Login &bull; 9:16 Mobile UI</span>
+          <h2 id="mainFleetTitle">USB Android Phone Fleet</h2>
+          <span class="fleet-hint-pill" id="fleetHintText">Real USB Android &bull; Tap, Swipe &amp; Key Mirror &bull; Independent Mobile IPs</span>
         </div>
         <span class="bar-count" id="activeFilterCount">0 Active Instances</span>
       </div>
@@ -165,6 +168,19 @@
           ⛶ Open Master Studio
         </button>
         <span id="fleetStatusText" class="status-indicator">STANDBY</span>
+      </div>
+    </div>
+
+    <!-- Android Quick Mirror & Wi-Fi ADB Toolbar -->
+    <div id="androidQuickBar" class="android-quick-bar">
+      <div class="quick-bar-group flex-grow">
+        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Quick type text to ALL Android phones (e.g. search contact, paste URL, type reply)...">
+        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm" title="Type text on all connected phones">Type</button>
+        <button id="quickTypeEnterBtn" class="btn btn-action btn-sm" title="Type text and press Enter on all connected phones">Type + Enter ⏎</button>
+      </div>
+      <div class="quick-bar-group">
+        <input type="text" id="wifiConnectInput" class="input-base input-sm" style="width: 170px;" placeholder="Wi-Fi IP:5555 (Optional)">
+        <button id="wifiConnectBtn" class="btn btn-secondary btn-sm" title="Connect Android phone over Wi-Fi ADB">🔗 Connect IP</button>
       </div>
     </div>
 
@@ -202,11 +218,17 @@
           </div>
         </div>
       </div>
+      <div id="modalQuickTypeBar" class="modal-quick-type">
+        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type/paste message or search query -> Send to ALL phones...">
+        <button id="modalQuickSendBtn" class="btn btn-secondary btn-sm">Type</button>
+        <button id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type + ⏎</button>
+      </div>
       <div id="modalAndroidNav" class="android-soft-nav" style="border-radius: 0 0 10px 10px;">
         <button class="android-nav-btn modal-adb-key" data-key="4" title="Android Back">◀ Back</button>
         <button class="android-nav-btn modal-adb-key" data-key="3" title="Android Home">● Home</button>
         <button class="android-nav-btn modal-adb-key" data-key="187" title="Recent Apps">■ Apps</button>
         <button class="android-nav-btn modal-adb-key" data-key="66" title="Enter">⏎ Enter</button>
+        <button class="android-nav-btn modal-adb-key" data-key="224" title="Wake Screen">☀️ Wake</button>
       </div>
     </div>
   </div>

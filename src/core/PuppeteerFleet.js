@@ -35,13 +35,13 @@ export class PuppeteerFleet extends EventEmitter {
 
   // ─── Session Lifecycle ────────────────────────────────────────────────────
 
-  async createSession(rawId, label = '') {
+  async createSession(rawId, label = '', proxyServer = null) {
     const id = sanitizeId(rawId);
     if (!id) throw new Error('Invalid session ID');
 
     if (this.sessions.has(id)) {
       const existing = this.sessions.get(id);
-      if (existing.status === 'connected' || existing.status === 'qr_ready') {
+      if (existing.status === 'connected' || existing.status === 'qr_ready' || existing.status === 'loading') {
         return this._sanitize(id);
       }
     }
@@ -51,15 +51,20 @@ export class PuppeteerFleet extends EventEmitter {
     const userDataDir = path.join(SESSIONS_BASE, id);
     if (!fs.existsSync(userDataDir)) fs.mkdirSync(userDataDir, { recursive: true });
 
+    const launchArgs = [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      `--user-data-dir=${userDataDir}`
+    ];
+    if (proxyServer) {
+      launchArgs.push(`--proxy-server=${proxyServer}`);
+    }
+
     const browser = await puppeteer.launch({
       headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        `--user-data-dir=${userDataDir}`
-      ]
+      args: launchArgs
     });
 
     const page = await browser.newPage();
@@ -140,21 +145,27 @@ export class PuppeteerFleet extends EventEmitter {
   }
 
   /**
-   * Batch creates N sessions staggered by a delay to avoid CPU/RAM spike
+   * Batch creates N sessions staggered by a delay to avoid CPU/RAM spike.
+   * Uses collision-free ID generation to prevent duplicate IDs.
    */
   async batchCreate(count = 5, staggerMs = 1200) {
     const created = [];
-    const baseCount = this.sessions.size;
 
-    for (let i = 1; i <= count; i++) {
-      const num = baseCount + i;
-      const id = `puppet_${String(num).padStart(2, '0')}`;
-      const label = `WhatsApp ${num}`;
-      
+    for (let i = 0; i < count; i++) {
+      // Find next available ID (skip existing ones)
+      let num = 1;
+      let id;
+      do {
+        id = `puppet_${String(num).padStart(2, '0')}`;
+        num++;
+      } while (this.sessions.has(id));
+
+      const label = `WhatsApp ${num - 1}`;
+
       const session = await this.createSession(id, label);
       created.push(session);
 
-      if (i < count) {
+      if (i < count - 1) {
         await new Promise(r => setTimeout(r, staggerMs));
       }
     }
@@ -432,12 +443,16 @@ export class PuppeteerFleet extends EventEmitter {
     const x = Math.round((xPct / 100) * VIEWPORT.width);
     const y = Math.round((yPct / 100) * VIEWPORT.height);
 
+    await masterSession.page.mouse.move(x, y).catch(() => {});
     await masterSession.page.mouse.wheel({ deltaY }).catch(() => {});
 
     const promises = [];
     for (const [id, s] of this.sessions) {
       if (id === masterId || !s.page) continue;
-      promises.push(s.page.mouse.wheel({ deltaY }).catch(() => {}));
+      promises.push((async () => {
+        await s.page.mouse.move(x, y).catch(() => {});
+        await s.page.mouse.wheel({ deltaY }).catch(() => {});
+      })());
     }
     await Promise.all(promises);
     this.schedulePostActionScreenshots(masterId);
