@@ -240,10 +240,15 @@ export class AdbFleetBridge extends EventEmitter {
       if (newEntries.length > 0) {
         await Promise.all(newEntries.map(async (entry) => {
           const { serial, connectionType } = entry;
-          const [model, resolution] = await Promise.all([
+          const [model, resolution, hardware] = await Promise.all([
             entry.model ? Promise.resolve(entry.model) : this.fetchDeviceModel(serial),
-            this.fetchDeviceResolution(serial)
+            this.fetchDeviceResolution(serial),
+            this.fetchDeviceHardware(serial)
           ]);
+
+          if (/exynos|s5e|universal/i.test(hardware)) {
+            this._saveNativeResQuirk(serial);
+          }
 
           const devData = {
             serial,
@@ -392,6 +397,15 @@ export class AdbFleetBridge extends EventEmitter {
       return out.toString('utf8').trim() || 'Android Phone';
     } catch {
       return 'Android Phone';
+    }
+  }
+
+  async fetchDeviceHardware(serial) {
+    try {
+      const out = await this._runAdbArgs(['-s', serial, 'shell', 'getprop', 'ro.hardware'], 1500);
+      return out.toString('utf8').trim();
+    } catch {
+      return '';
     }
   }
 
@@ -1096,7 +1110,7 @@ export class AdbFleetBridge extends EventEmitter {
       isMaster,
       maxSize: useNativeRes ? 0 : (isMaster ? cfg.masterMaxSize : cfg.slaveMaxSize),
       maxFps: isMaster ? cfg.masterMaxFps : cfg.slaveMaxFps,
-      bitRate: isMaster ? cfg.masterBitRate : cfg.slaveBitRate
+      bitRate: useNativeRes ? Math.min(isMaster ? cfg.masterBitRate : cfg.slaveBitRate, 2500000) : (isMaster ? cfg.masterBitRate : cfg.slaveBitRate)
     });
 
     this.scrcpyStreams.set(serial, stream);
@@ -1107,8 +1121,12 @@ export class AdbFleetBridge extends EventEmitter {
 
     stream.on('stream_meta', (meta) => {
       if (dev) {
+        const wasMode = dev.streamMode;
         dev.streamMode = meta.codec || 'h264';
         dev.resolution = { width: meta.width, height: meta.height };
+        if (wasMode !== dev.streamMode) {
+          this.emit('devices_updated', this.getAllDevices());
+        }
       }
       this.emit('stream_meta', meta);
     });

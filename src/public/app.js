@@ -348,12 +348,15 @@ class ScrcpyVideoRenderer {
       const img = document.getElementById(`adb-screen-${this.serial}`);
       const placeholder = document.getElementById(`adb-placeholder-${this.serial}`);
       if (canvas) {
-        if (canvas.width !== fw || canvas.height !== fh) {
-          canvas.width = fw;
-          canvas.height = fh;
+        // Cap grid card backing resolution to 420px wide for zero-lag 60fps composition across 20 phones
+        const gridW = Math.min(fw, 420);
+        const gridH = Math.max(1, Math.round(fh * (gridW / fw)));
+        if (canvas.width !== gridW || canvas.height !== gridH) {
+          canvas.width = gridW;
+          canvas.height = gridH;
         }
-        const ctx = canvas.getContext('2d', { alpha: false });
-        ctx.drawImage(frame, 0, 0, fw, fh);
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        ctx.drawImage(frame, 0, 0, gridW, gridH);
         if (canvas.style.display !== 'block') canvas.style.display = 'block';
         if (img && img.style.display !== 'none') img.style.display = 'none';
         if (placeholder && placeholder.style.display !== 'none') placeholder.style.display = 'none';
@@ -364,7 +367,7 @@ class ScrcpyVideoRenderer {
           masterStudioCanvasEl.width = fw;
           masterStudioCanvasEl.height = fh;
         }
-        const mctx = masterStudioCanvasEl.getContext('2d', { alpha: false });
+        const mctx = masterStudioCanvasEl.getContext('2d', { alpha: false, desynchronized: true });
         mctx.drawImage(frame, 0, 0, fw, fh);
         if (masterStudioCanvasEl.style.display !== 'block') masterStudioCanvasEl.style.display = 'block';
         if (masterStudioScreenEl && masterStudioScreenEl.style.display !== 'none') masterStudioScreenEl.style.display = 'none';
@@ -714,7 +717,7 @@ function bindTouchViewport(viewportEl, getSerialFn, getMediaElFn, ringEl, isModa
 
     if (!moveRaf) {
       moveRaf = true;
-      requestAnimationFrame(() => {
+      setTimeout(() => {
         moveRaf = false;
         if (!pointerState || !latestMoveCoords) return;
         socket.emit('adb_touch', {
@@ -724,7 +727,7 @@ function bindTouchViewport(viewportEl, getSerialFn, getMediaElFn, ringEl, isModa
           targetSerials: pointerState.targets,
           pointerId: -2
         });
-      });
+      }, 8);
     }
   });
 

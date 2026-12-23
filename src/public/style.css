@@ -734,7 +734,6 @@ input[type="range"].clean-slider:focus-visible {
   z-index: 100;
   transform: translate(-50%, -50%);
   display: none;
-  transition: left 0.03s linear, top 0.03s linear, transform 0.08s ease;
 }
 
 .ghost-cursor::before {
