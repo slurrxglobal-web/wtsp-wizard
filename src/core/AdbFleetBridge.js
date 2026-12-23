@@ -6,7 +6,8 @@ import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { AntiBanGuard } from './AntiBanGuard.js';
 import { ScrcpyDeviceStream, TOUCH_ACTION } from './ScrcpyStream.js';
-import { WhatsAppAndroidBot } from './WhatsAppAndroidBot.js';
+import { WhatsAppAndroidBot, parseUsersList, isWhatsAppPackage, isWhatsAppLoginScreen, parseUiNodes } from './WhatsAppAndroidBot.js';
+import { ReportStore } from './ReportStore.js';
 import { resolveAdbBinary, resolveFfmpegBinary } from './BinaryResolver.js';
 
 const execFileAsync = promisify(execFile);
@@ -86,6 +87,10 @@ export class AdbFleetBridge extends EventEmitter {
     this.nextScrcpyPort = SCRCPY_BASE_PORT;
     this.hasScrcpy = !options.disableScrcpy && Boolean(ScrcpyDeviceStream.findServerBinary());
     this.streamConfig = { ...STREAM_PRESETS.smooth };
+    this.reports = new ReportStore({
+      dataRoot: !options.skipInit ? (options.dataRoot || os.tmpdir()) : null
+    });
+    this.reports.on('updated', (snap) => this.emit('reports_updated', snap));
     this.waBot = new WhatsAppAndroidBot(this);
 
     if (!options.skipInit) {
@@ -242,10 +247,11 @@ export class AdbFleetBridge extends EventEmitter {
       if (newEntries.length > 0) {
         await Promise.all(newEntries.map(async (entry) => {
           const { serial, connectionType } = entry;
-          const [model, resolution, hardware] = await Promise.all([
+          const [model, resolution, hardware, waInstances] = await Promise.all([
             entry.model ? Promise.resolve(entry.model) : this.fetchDeviceModel(serial),
             this.fetchDeviceResolution(serial),
-            this.fetchDeviceHardware(serial)
+            this.fetchDeviceHardware(serial),
+            this.discoverWhatsAppInstances(serial).catch(() => [])
           ]);
 
           if (/exynos|s5e|universal/i.test(hardware)) {
@@ -263,6 +269,7 @@ export class AdbFleetBridge extends EventEmitter {
             streamMode: this.hasScrcpy ? 'connecting' : 'snapshot',
             controlReady: false,
             fault: null,
+            waInstances: waInstances || [],
             connectedAt: Date.now()
           };
 
@@ -773,6 +780,118 @@ export class AdbFleetBridge extends EventEmitter {
     return { success: count > 0, count };
   }
 
+  async discoverWhatsAppInstances(serial) {
+    if (!serial) return [];
+    let users = [];
+    try {
+      const usersBuf = await this._runAdbArgs(['-s', serial, 'shell', 'pm', 'list', 'users'], 2500);
+      users = parseUsersList(usersBuf.toString('utf8'));
+    } catch {}
+    if (users.length === 0) {
+      users = [{ userId: 0, name: 'Primary' }];
+    }
+
+    const instances = [];
+    for (const user of users) {
+      const uid = Number.isFinite(Number(user.userId)) ? Number(user.userId) : (Number(user.id) || 0);
+      const pkgs = [];
+      try {
+        const pkgBuf = await this._runAdbArgs(
+          ['-s', serial, 'shell', 'pm', 'list', 'packages', '--user', String(uid)],
+          3000
+        );
+        const lines = pkgBuf.toString('utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const pkg = line.trim().replace(/^package:/, '').trim();
+          if (isWhatsAppPackage(pkg)) pkgs.push(pkg);
+        }
+      } catch {}
+
+      pkgs.sort((a, b) => {
+        if (a === 'com.whatsapp') return -1;
+        if (b === 'com.whatsapp') return 1;
+        if (a === 'com.whatsapp.w4b') return -1;
+        if (b === 'com.whatsapp.w4b') return 1;
+        return a.localeCompare(b);
+      });
+
+      for (const packageName of pkgs) {
+        let activity = packageName === 'com.whatsapp.w4b'
+          ? 'com.whatsapp.w4b/com.whatsapp.Main'
+          : `${packageName}/.Main`;
+        try {
+          const resBuf = await this._runAdbArgs(
+            ['-s', serial, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', '--user', String(uid), packageName],
+            2500
+          );
+          const resolved = resBuf.toString('utf8')
+            .split(/\r?\n/)
+            .map(s => s.trim())
+            .filter(s => s.includes('/'))
+            .pop();
+          if (resolved) activity = resolved;
+        } catch {}
+
+        const pkgLabel = packageName === 'com.whatsapp'
+          ? 'WhatsApp'
+          : (packageName === 'com.whatsapp.w4b' ? 'WA Business' : packageName);
+        const userSuffix = uid === 0
+          ? ''
+          : (uid === 95 ? ' (Dual Messenger)' : uid === 999 ? ' (Dual App)' : ` (User ${uid})`);
+
+        instances.push({
+          userId: uid,
+          userName: user.name || `User ${uid}`,
+          packageName,
+          activity,
+          label: `${pkgLabel}${userSuffix}`
+        });
+      }
+    }
+
+    const dev = this.devices.get(serial);
+    if (dev) dev.waInstances = instances;
+    return instances;
+  }
+
+  async discoverFleetWhatsAppInstances(targetSerials = null) {
+    const targets = this._resolveTargets(targetSerials);
+    const instancesBySerial = {};
+    await Promise.all(
+      targets.map(async (serial) => {
+        instancesBySerial[serial] = await this.discoverWhatsAppInstances(serial);
+      })
+    );
+    this.emit('devices_updated', this.getAllDevices());
+    return { success: true, count: targets.length, instancesBySerial };
+  }
+
+  async launchWhatsAppInstance(serial, instance) {
+    const userId = Number.isFinite(Number(instance?.userId)) ? Number(instance.userId) : 0;
+    const packageName = instance?.packageName || 'com.whatsapp';
+    const activity = instance?.activity || (packageName === 'com.whatsapp.w4b' ? 'com.whatsapp.w4b/com.whatsapp.Main' : `${packageName}/.Main`);
+
+    try {
+      await this._runAdbArgs([
+        '-s', serial, 'shell', 'am', 'start', '--user', String(userId), '-n', activity
+      ], 4500);
+      return true;
+    } catch {
+      try {
+        await this._runAdbArgs([
+          '-s', serial, 'shell', 'am', 'start', '--user', String(userId),
+          '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-p', packageName
+        ], 4500);
+        return true;
+      } catch {
+        await this._runAdbArgs([
+          '-s', serial, 'shell', 'monkey', '-p', packageName, '-c', 'android.intent.category.LAUNCHER', '1'
+        ], 4500);
+        return true;
+      }
+    }
+  }
+
   async launchWhatsApp(targetSerials = null) {
     const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false, message: 'No devices connected' };
@@ -943,32 +1062,163 @@ export class AdbFleetBridge extends EventEmitter {
     return { aborted: true };
   }
 
-  async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500, autoSend = true, targetSerials = null }) {
+  async _dumpUiNodesSafe(serial) {
+    try {
+      const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 2800);
+      return parseUiNodes(xmlBuf.toString('utf8'));
+    } catch {
+      return [];
+    }
+  }
+
+  async broadcastWhatsApp({
+    target = '',
+    targets = null,
+    message = '',
+    minDelay = 1000,
+    maxDelay = 2500,
+    autoSend = true,
+    targetSerials = null,
+    waAccountMode = 'active'
+  } = {}) {
     const serials = this._resolveTargets(targetSerials);
     if (serials.length === 0) {
       return { success: false, message: 'No Android devices connected.' };
     }
 
-    const cleanPhone = target ? target.replace(/\D/g, '') : '';
+    const rawTargets = Array.isArray(targets) && targets.length > 0
+      ? targets
+      : String(target || '').split(/[\r\n,;]+/);
+    const cleanNumbers = rawTargets
+      .map(v => String(v || '').replace(/\D/g, ''))
+      .filter(v => v.length >= 6);
+
+    const workers = [];
+    for (const serial of serials) {
+      if (waAccountMode === 'all_clones' || waAccountMode === 'primary') {
+        const dev = this.devices.get(serial);
+        const discovered = dev?.waInstances?.length
+          ? dev.waInstances
+          : await this.discoverWhatsAppInstances(serial).catch(() => []);
+        if (waAccountMode === 'all_clones') {
+          if (discovered.length > 0) {
+            for (const inst of discovered) workers.push({ serial, instance: inst });
+          } else {
+            workers.push({ serial, instance: { userId: 0, packageName: 'com.whatsapp', label: 'WhatsApp' } });
+          }
+        } else {
+          const primaryInst =
+            discovered.find(i => i.userId === 0 && i.packageName === 'com.whatsapp') ||
+            discovered.find(i => i.userId === 0) ||
+            discovered[0] ||
+            { userId: 0, packageName: 'com.whatsapp', label: 'WhatsApp' };
+          workers.push({ serial, instance: primaryInst });
+        }
+      } else {
+        workers.push({ serial, instance: { userId: 0, packageName: null, label: 'Active Screen' } });
+      }
+    }
+
+    const taskQueue = cleanNumbers.length > 1
+      ? cleanNumbers.map((num, idx) => ({ worker: workers[idx % workers.length], recipient: num }))
+      : workers.map(worker => ({ worker, recipient: cleanNumbers[0] || '' }));
+
+    const runTargetLabel = cleanNumbers.length > 1
+      ? `${cleanNumbers.length} numbers`
+      : (cleanNumbers[0] || 'Active Chats');
+
+    const run = this.reports.startRun({
+      type: 'broadcast',
+      target: runTargetLabel,
+      total: taskQueue.length
+    });
     const results = [];
 
     this.emit('action_started', {
       type: 'android_broadcast',
-      total: serials.length,
-      target: cleanPhone || 'Active Chats'
+      total: taskQueue.length,
+      target: runTargetLabel
     });
 
-    for (let i = 0; i < serials.length; i++) {
-      const serial = serials[i];
+    const workerKey = (w) => `${w.serial}:${w.instance?.userId ?? 0}:${w.instance?.packageName || 'active'}`;
+    const deadWorkers = new Set();
+    let rrCursor = 0;
+
+    for (let i = 0; i < taskQueue.length; i++) {
+      let { worker, recipient } = taskQueue[i];
+      if (deadWorkers.has(workerKey(worker))) {
+        const alive = workers.filter(w => !deadWorkers.has(workerKey(w)));
+        if (alive.length > 0) {
+          worker = alive[rrCursor++ % alive.length];
+        } else {
+          const phoneModel = this.devices.get(worker.serial)?.model || worker.serial;
+          const errMsg = 'All selected WhatsApp clones are un-logged-in';
+          this.reports.recordItem({
+            runId: run.id,
+            actionType: 'broadcast',
+            serial: worker.serial,
+            phoneModel,
+            waInstance: worker.instance?.label || 'Active Screen',
+            target: recipient || 'Active Chat',
+            status: 'skipped',
+            error: errMsg
+          });
+          results.push({ serial: worker.serial, waInstance: worker.instance?.label, status: 'skipped', error: errMsg });
+          this.emit('action_progress', { current: i + 1, total: taskQueue.length, sessionId: worker.serial, status: 'skipped' });
+          continue;
+        }
+      }
+
+      const { serial, instance } = worker;
+      const phoneModel = this.devices.get(serial)?.model || serial;
       const parsedText = AntiBanGuard.parseSpintax(message);
 
       try {
-        if (cleanPhone) {
-          const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(parsedText)}`;
-          await this._runAdbArgs([
-            '-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', waUrl
-          ], 6000);
-          await new Promise(r => setTimeout(r, 2200));
+        if (waAccountMode !== 'active') {
+          await this.launchWhatsAppInstance(serial, instance);
+          await new Promise(r => setTimeout(r, 900));
+          const preNodes = await this._dumpUiNodesSafe(serial);
+          if (preNodes.length > 0 && isWhatsAppLoginScreen(preNodes)) {
+            deadWorkers.add(workerKey(worker));
+            const skipReason = `${instance.label} not logged in (onboarding screen)`;
+            this.reports.recordItem({
+              runId: run.id,
+              actionType: 'broadcast',
+              serial,
+              phoneModel,
+              waInstance: instance.label,
+              target: recipient || 'Active Chat',
+              status: 'skipped',
+              error: skipReason
+            });
+            // If distributing a multi-number list, reassign this number to another alive worker
+            if (cleanNumbers.length > 1) {
+              const alive = workers.filter(w => !deadWorkers.has(workerKey(w)));
+              if (alive.length > 0) {
+                taskQueue.push({ worker: alive[rrCursor++ % alive.length], recipient });
+              }
+            }
+            results.push({ serial, waInstance: instance.label, status: 'skipped', error: skipReason });
+            this.emit('action_progress', { current: i + 1, total: taskQueue.length, sessionId: serial, status: 'skipped' });
+            continue;
+          }
+        }
+
+        if (recipient) {
+          const waUrl = `https://wa.me/${recipient}?text=${encodeURIComponent(parsedText)}`;
+          const amArgs = [
+            '-s', serial, 'shell', 'am', 'start',
+            ...(Number(instance?.userId) > 0 ? ['--user', String(instance.userId)] : []),
+            '-a', 'android.intent.action.VIEW',
+            '-d', waUrl,
+            ...(instance?.packageName ? ['-p', instance.packageName] : [])
+          ];
+          await this._runAdbArgs(amArgs, 6000);
+          await new Promise(r => setTimeout(r, 2000));
+          const postNodes = await this._dumpUiNodesSafe(serial);
+          if (postNodes.length > 0 && isWhatsAppLoginScreen(postNodes)) {
+            throw new Error(`${instance.label} requires login`);
+          }
           if (autoSend) {
             await this._tapWhatsAppSendButton(serial);
           }
@@ -980,21 +1230,52 @@ export class AdbFleetBridge extends EventEmitter {
           }
         }
 
-        results.push({ serial, status: 'sent', recipient: cleanPhone || 'Active Chat' });
-        this.emit('action_progress', { current: i + 1, total: serials.length, sessionId: serial, status: 'sent' });
+        this.reports.recordItem({
+          runId: run.id,
+          actionType: 'broadcast',
+          serial,
+          phoneModel,
+          waInstance: instance?.label || 'Active Screen',
+          target: recipient || 'Active Chat',
+          status: 'success'
+        });
+        results.push({
+          serial,
+          waInstance: instance?.label || 'Active Screen',
+          status: 'sent',
+          recipient: recipient || 'Active Chat'
+        });
+        this.emit('action_progress', { current: i + 1, total: taskQueue.length, sessionId: serial, status: 'sent' });
         this.schedulePostActionCapture(serial);
       } catch (err) {
-        results.push({ serial, status: 'failed', error: err.message });
-        this.emit('action_progress', { current: i + 1, total: serials.length, sessionId: serial, status: 'failed' });
+        this.reports.recordItem({
+          runId: run.id,
+          actionType: 'broadcast',
+          serial,
+          phoneModel,
+          waInstance: instance?.label || 'Active Screen',
+          target: recipient || 'Active Chat',
+          status: 'failed',
+          error: err.message
+        });
+        results.push({
+          serial,
+          waInstance: instance?.label || 'Active Screen',
+          status: 'failed',
+          recipient: recipient || 'Active Chat',
+          error: err.message
+        });
+        this.emit('action_progress', { current: i + 1, total: taskQueue.length, sessionId: serial, status: 'failed' });
       }
 
-      if (i < serials.length - 1) {
+      if (i < taskQueue.length - 1) {
         await AntiBanGuard.jitter(minDelay, maxDelay);
       }
     }
 
-    this.emit('action_completed', { results });
-    return { success: true, count: results.length, results };
+    this.reports.finishRun(false);
+    this.emit('action_completed', { results, summary: this.reports.getSnapshot().summary });
+    return { success: true, count: results.length, results, summary: this.reports.getSnapshot().summary };
   }
 
   async _acquireCaptureSlot() {
@@ -1133,9 +1414,11 @@ export class AdbFleetBridge extends EventEmitter {
     stream.on('stream_meta', (meta) => {
       if (dev) {
         const wasMode = dev.streamMode;
+        const hadFault = Boolean(dev.fault);
         dev.streamMode = meta.codec || 'h264';
         dev.resolution = { width: meta.width, height: meta.height };
-        if (wasMode !== dev.streamMode) {
+        dev.fault = null;
+        if (wasMode !== dev.streamMode || hadFault) {
           this.emit('devices_updated', this.getAllDevices());
         }
       }
@@ -1143,7 +1426,10 @@ export class AdbFleetBridge extends EventEmitter {
     });
 
     stream.on('control_ready', () => {
-      if (dev) dev.controlReady = true;
+      if (dev) {
+        dev.controlReady = true;
+        dev.fault = null;
+      }
       this.emit('devices_updated', this.getAllDevices());
     });
 

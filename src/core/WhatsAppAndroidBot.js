@@ -23,6 +23,50 @@ function getAttr(tag, name) {
 }
 
 /**
+ * Parses `pm list users` output into Android user profiles (Primary 0, Dual App 95/999, Work 10+).
+ */
+export function parseUsersList(stdout) {
+  const users = [];
+  const regex = /UserInfo\{(\d+):([^:}]+):/g;
+  let m;
+  while ((m = regex.exec(String(stdout || ''))) !== null) {
+    users.push({ userId: parseInt(m[1], 10), name: m[2].trim() });
+  }
+  if (users.length === 0) users.push({ userId: 0, name: 'Primary' });
+  return users;
+}
+
+/**
+ * Checks whether an Android package name is WhatsApp, WhatsApp Business, or a WhatsApp clone.
+ */
+export function isWhatsAppPackage(pkg) {
+  const clean = String(pkg || '').replace(/^package:/i, '').trim().toLowerCase();
+  if (!clean) return false;
+  return clean === 'com.whatsapp' ||
+    clean === 'com.whatsapp.w4b' ||
+    clean.includes('whatsapp');
+}
+
+/**
+ * Detects whether the visible WhatsApp screen is an un-logged-in onboarding/registration prompt.
+ */
+export function isWhatsAppLoginScreen(nodes) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return false;
+  const combined = nodes
+    .map(n => `${n.text || ''} ${n.contentDesc || ''}`)
+    .join(' ')
+    .toLowerCase();
+
+  return (
+    combined.includes('agree and continue') ||
+    combined.includes('welcome to whatsapp') ||
+    combined.includes('verify your phone number') ||
+    combined.includes('enter your phone number') ||
+    combined.includes('choose your language to get started')
+  );
+}
+
+/**
  * Parses `uiautomator dump` XML into structured UI node descriptors with center bounds.
  */
 export function parseUiNodes(xml) {
@@ -103,7 +147,6 @@ export function findMenuActionNode(nodes, action, emoji = '') {
   const spec = ACTION_MATCHERS[action];
   if (!spec) return null;
 
-  // 1. Exact text or content-desc match
   const exact = nodes.find(n => {
     const t = n.text.trim().toLowerCase();
     const d = n.contentDesc.trim().toLowerCase();
@@ -111,7 +154,6 @@ export function findMenuActionNode(nodes, action, emoji = '') {
   });
   if (exact) return exact;
 
-  // 2. Resource-id or prefix match
   return nodes.find(n => {
     const rid = n.resourceId.toLowerCase();
     const t = n.text.trim().toLowerCase();
@@ -253,23 +295,33 @@ export class WhatsAppAndroidBot {
     const {
       action,
       emoji = '👍',
-      targetMode = 'last', // 'last' | 'coords'
+      targetMode = 'last',
       xPct = 45,
       yPct = 70,
       replyText = '',
       forwardTarget = '',
-      deleteMode = 'me', // 'me' | 'everyone'
-      pinDuration = '7 days' // '24 hours' | '7 days' | '30 days'
+      deleteMode = 'me',
+      pinDuration = '7 days',
+      instance = null
     } = opts;
 
     const dev = this.adb.devices.get(serial);
     if (!dev) throw new Error('Device not connected');
 
+    if (instance) {
+      await this.adb.launchWhatsAppInstance(serial, instance);
+      await new Promise(r => setTimeout(r, 1100));
+    }
+
+    let chatNodes = await this._dumpNodes(serial);
+    if (isWhatsAppLoginScreen(chatNodes)) {
+      return { serial, action, status: 'skipped', reason: 'WhatsApp account not logged in' };
+    }
+
     let pressXPct = xPct;
     let pressYPct = yPct;
 
     if (targetMode === 'last') {
-      const chatNodes = await this._dumpNodes(serial);
       const w = dev.resolution?.width || 1080;
       const h = dev.resolution?.height || 1920;
       const lastTarget = findLastMessageTarget(chatNodes, w, h);
@@ -277,19 +329,15 @@ export class WhatsAppAndroidBot {
       pressYPct = lastTarget.yPct;
     }
 
-    // 1. Long-press message to reveal WhatsApp emoji tray & toolbar
     await this._longPress(serial, pressXPct, pressYPct, 680);
     await new Promise(r => setTimeout(r, 420));
 
-    // 2. Tap requested menu action
     const tapped = await this._findAndTapAction(serial, action, emoji);
     if (!tapped) {
-      // Clear selection mode cleanly with Back if action wasn't found
       await this.adb.singleKey(serial, 4);
       throw new Error(`Could not locate "${action}" option on screen`);
     }
 
-    // 3. Complete multi-step follow-ups
     if (action === 'reply') {
       const msg = AntiBanGuard.parseSpintax(replyText || 'Ok');
       await new Promise(r => setTimeout(r, 350));
@@ -335,9 +383,7 @@ export class WhatsAppAndroidBot {
           ? t.includes('delete for everyone')
           : (t.includes('delete for me') || t === 'delete');
       });
-      if (btn) {
-        await this._tapNode(serial, btn);
-      }
+      if (btn) await this._tapNode(serial, btn);
     } else if (action === 'pin') {
       await new Promise(r => setTimeout(r, 450));
       const pinNodes = await this._dumpNodes(serial);
@@ -348,55 +394,95 @@ export class WhatsAppAndroidBot {
         await new Promise(r => setTimeout(r, 250));
       }
       const confirmBtn = pinNodes.find(n => n.text.trim().toLowerCase() === 'pin');
-      if (confirmBtn) {
-        await this._tapNode(serial, confirmBtn);
-      }
+      if (confirmBtn) await this._tapNode(serial, confirmBtn);
     } else if (action === 'report') {
       await new Promise(r => setTimeout(r, 450));
       const repNodes = await this._dumpNodes(serial);
       const confirmBtn = repNodes.find(n => n.text.trim().toLowerCase() === 'report');
-      if (confirmBtn) {
-        await this._tapNode(serial, confirmBtn);
-      }
+      if (confirmBtn) await this._tapNode(serial, confirmBtn);
     }
 
     return { serial, action, status: 'done' };
   }
 
   async executeFleet(opts) {
-    const targets = this.adb._resolveTargets(opts.targetSerials);
-    if (targets.length === 0) {
+    const serials = this.adb._resolveTargets(opts.targetSerials);
+    if (serials.length === 0) {
       return { success: false, message: 'No Android devices connected.', results: [] };
+    }
+
+    const waAccountMode = opts.waAccountMode || 'active'; // 'active' | 'primary' | 'all_clones'
+    const workItems = [];
+
+    for (const serial of serials) {
+      if (waAccountMode === 'active') {
+        workItems.push({ serial, instance: null, label: 'Active Screen' });
+      } else {
+        const instances = await this.adb.discoverWhatsAppInstances(serial);
+        if (waAccountMode === 'primary') {
+          const primary = instances.find(x => x.userId === 0 && x.packageName === 'com.whatsapp') || instances[0] || { userId: 0, packageName: 'com.whatsapp', label: 'WhatsApp (Primary)' };
+          workItems.push({ serial, instance: primary, label: primary.label });
+        } else {
+          const list = instances.length > 0 ? instances : [{ userId: 0, packageName: 'com.whatsapp', label: 'WhatsApp (Primary)' }];
+          for (const inst of list) {
+            workItems.push({ serial, instance: inst, label: inst.label });
+          }
+        }
+      }
     }
 
     this.cancelRequested = false;
     const minDelay = Number.isFinite(Number(opts.minDelay)) ? Math.max(200, Number(opts.minDelay)) : 600;
     const maxDelay = Number.isFinite(Number(opts.maxDelay)) ? Math.max(minDelay, Number(opts.maxDelay)) : 1600;
+    const actionLabel = opts.action === 'react' ? `React ${opts.emoji || '👍'}` : `WA ${opts.action}`;
+    const run = this.adb.reports.startRun({ type: actionLabel, target: opts.forwardTarget || opts.replyText || 'Chat Message', total: workItems.length });
     const results = [];
 
     this.adb.emit('action_started', {
       type: `wa_${opts.action}`,
-      total: targets.length,
-      target: opts.action === 'react' ? `React ${opts.emoji || '👍'}` : opts.action
+      total: workItems.length,
+      target: actionLabel
     });
 
-    for (let i = 0; i < targets.length; i++) {
+    for (let i = 0; i < workItems.length; i++) {
       if (this.cancelRequested) break;
-      const serial = targets[i];
+      const item = workItems[i];
+      const dev = this.adb.devices.get(item.serial);
       try {
-        const res = await this.executeOnDevice(serial, opts);
-        results.push(res);
-        this.adb.emit('action_progress', { current: i + 1, total: targets.length, sessionId: serial, status: 'done' });
+        const res = await this.executeOnDevice(item.serial, { ...opts, instance: item.instance });
+        results.push({ ...res, waInstance: item.label });
+        this.adb.reports.recordItem({
+          runId: run.id,
+          actionType: actionLabel,
+          serial: item.serial,
+          phoneModel: dev?.model || '',
+          waInstance: item.label,
+          target: opts.forwardTarget || opts.replyText || opts.targetMode || 'last',
+          status: res.status === 'skipped' ? 'skipped' : 'success',
+          error: res.reason || ''
+        });
+        this.adb.emit('action_progress', { current: i + 1, total: workItems.length, sessionId: `${item.serial} (${item.label})`, status: res.status });
       } catch (err) {
-        results.push({ serial, action: opts.action, status: 'failed', error: err.message });
-        this.adb.emit('action_progress', { current: i + 1, total: targets.length, sessionId: serial, status: `failed: ${err.message}` });
+        results.push({ serial: item.serial, waInstance: item.label, action: opts.action, status: 'failed', error: err.message });
+        this.adb.reports.recordItem({
+          runId: run.id,
+          actionType: actionLabel,
+          serial: item.serial,
+          phoneModel: dev?.model || '',
+          waInstance: item.label,
+          target: opts.forwardTarget || opts.replyText || opts.targetMode || 'last',
+          status: 'failed',
+          error: err.message
+        });
+        this.adb.emit('action_progress', { current: i + 1, total: workItems.length, sessionId: `${item.serial} (${item.label})`, status: `failed: ${err.message}` });
       }
 
-      if (i < targets.length - 1 && !this.cancelRequested) {
+      if (i < workItems.length - 1 && !this.cancelRequested) {
         await AntiBanGuard.jitter(minDelay, maxDelay);
       }
     }
 
+    this.adb.reports.finishRun(this.cancelRequested);
     this.adb.emit('action_completed', { results, aborted: this.cancelRequested });
     return { success: true, count: results.length, aborted: this.cancelRequested, results };
   }

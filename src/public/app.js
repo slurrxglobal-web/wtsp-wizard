@@ -541,6 +541,9 @@ function getActiveMasterMediaEl() {
 }
 
 function getMirrorTargets() {
+  if (!isFollowMouseEnabled) {
+    return (masterAdbSerial && adbDevices.has(masterAdbSerial)) ? [masterAdbSerial] : [];
+  }
   const targets = new Set();
   if (masterAdbSerial && adbDevices.has(masterAdbSerial)) {
     targets.add(masterAdbSerial);
@@ -571,7 +574,7 @@ function logFeed(msg) {
 }
 
 function updateFollowMouseUI() {
-  const text = isFollowMouseEnabled ? 'Cursor Sync: On' : 'Cursor Sync: Off';
+  const text = isFollowMouseEnabled ? 'Mirror Sync: On' : 'Mirror Sync: Off';
   [toggleFollowMouseBtn, modalFollowMouseBtn].forEach(btn => {
     if (btn) {
       btn.textContent = text;
@@ -580,14 +583,14 @@ function updateFollowMouseUI() {
     }
   });
   if (!isFollowMouseEnabled) {
-    document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
+    document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible', 'is-pressing', 'is-holding'));
   }
 }
 
 function toggleFollowMouse() {
   isFollowMouseEnabled = !isFollowMouseEnabled;
   updateFollowMouseUI();
-  logFeed(`Cursor sync ${isFollowMouseEnabled ? 'enabled' : 'disabled'}`);
+  logFeed(`Mirror sync ${isFollowMouseEnabled ? 'ON (Master -> Selected)' : 'OFF (Master Only)'}`);
 }
 
 if (toggleFollowMouseBtn) toggleFollowMouseBtn.addEventListener('click', toggleFollowMouse);
@@ -894,6 +897,24 @@ function updateCardMetadataInPlace() {
       tag.classList.toggle('is-ctrl', Boolean(dev.controlReady));
     }
 
+    const labelWrap = card.querySelector('.instance-label');
+    if (labelWrap) {
+      let waBadge = labelWrap.querySelector('.wa-clone-badge');
+      const waCount = Array.isArray(dev.waInstances) ? dev.waInstances.length : 0;
+      if (waCount > 1) {
+        const waTitle = dev.waInstances.map(i => i.label).join(', ');
+        if (!waBadge) {
+          waBadge = document.createElement('span');
+          waBadge.className = 'wa-clone-badge';
+          labelWrap.appendChild(waBadge);
+        }
+        waBadge.textContent = `${waCount} WA`;
+        waBadge.title = waTitle;
+      } else if (waBadge) {
+        waBadge.remove();
+      }
+    }
+
     const faultBox = card.querySelector('.device-fault-strip');
     if (dev.fault?.message) {
       if (faultBox) {
@@ -1012,6 +1033,9 @@ function renderAndroidGrid(forceRebuild = false) {
           <div class="instance-label">
             <span>${safeModel}</span>
             ${isMaster ? '<span class="master-indicator">MASTER</span>' : ''}
+            ${Array.isArray(dev.waInstances) && dev.waInstances.length > 1
+              ? `<span class="wa-clone-badge" title="${escapeHtml(dev.waInstances.map(i => i.label).join(', '))}">${dev.waInstances.length} WA</span>`
+              : ''}
           </div>
         </div>
         <span class="instance-tag ${dev.controlReady ? 'is-ctrl' : ''}">${tagText}</span>
@@ -1494,11 +1518,170 @@ if (launchWaBtn) {
   });
 }
 
+const waAccountModeSelectEl = document.getElementById('waAccountModeSelect');
+const discoverClonesBtnEl = document.getElementById('discoverClonesBtn');
+const reportsTabBadgeEl = document.getElementById('reportsTabBadge');
+const repTotalEl = document.getElementById('repTotal');
+const repSucceededEl = document.getElementById('repSucceeded');
+const repFailedEl = document.getElementById('repFailed');
+const repSkippedEl = document.getElementById('repSkipped');
+const repRateEl = document.getElementById('repRate');
+const repProgressWrapEl = document.getElementById('repProgressWrap');
+const repProgressFillEl = document.getElementById('repProgressFill');
+const repProgressLabelEl = document.getElementById('repProgressLabel');
+const reportsTableBodyEl = document.getElementById('reportsTableBody');
+const retryFailedBtnEl = document.getElementById('retryFailedBtn');
+const exportReportsBtnEl = document.getElementById('exportReportsBtn');
+const clearReportsBtnEl = document.getElementById('clearReportsBtn');
+
+let currentReportSnapshot = { activeRun: null, summary: { total: 0, succeeded: 0, failed: 0, skipped: 0, successRate: 0 }, entries: [] };
+let reportStatusFilter = 'all';
+let lastAutomationJob = null;
+
+function getWaAccountMode() {
+  return waAccountModeSelectEl ? waAccountModeSelectEl.value : 'active';
+}
+
+function renderReports(snap) {
+  if (!snap) return;
+  currentReportSnapshot = snap;
+  const s = snap.summary || { total: 0, succeeded: 0, failed: 0, skipped: 0, successRate: 0 };
+
+  if (reportsTabBadgeEl) reportsTabBadgeEl.textContent = String(s.total || 0);
+  if (repTotalEl) repTotalEl.textContent = String(s.total || 0);
+  if (repSucceededEl) repSucceededEl.textContent = String(s.succeeded || 0);
+  if (repFailedEl) repFailedEl.textContent = String(s.failed || 0);
+  if (repSkippedEl) repSkippedEl.textContent = String(s.skipped || 0);
+  if (repRateEl) repRateEl.textContent = `${s.successRate || 0}%`;
+
+  if (repProgressWrapEl) {
+    const run = snap.activeRun;
+    if (run && !run.finishedAt && run.total > 0) {
+      const done = (run.succeeded || 0) + (run.failed || 0) + (run.skipped || 0);
+      const pct = Math.min(100, Math.round((done / run.total) * 100));
+      repProgressWrapEl.style.display = 'flex';
+      if (repProgressFillEl) repProgressFillEl.style.width = `${pct}%`;
+      if (repProgressLabelEl) repProgressLabelEl.textContent = `${done}/${run.total} (${run.type})`;
+    } else {
+      repProgressWrapEl.style.display = 'none';
+    }
+  }
+
+  const hasRetryable = Boolean(lastAutomationJob) && (s.failed || 0) > 0;
+  if (retryFailedBtnEl) retryFailedBtnEl.disabled = !hasRetryable;
+
+  if (!reportsTableBodyEl) return;
+  const allEntries = Array.isArray(snap.entries) ? snap.entries : [];
+  const filtered = reportStatusFilter === 'all'
+    ? allEntries
+    : allEntries.filter(e => e.status === reportStatusFilter);
+
+  if (filtered.length === 0) {
+    reportsTableBodyEl.innerHTML = `<tr><td colspan="7" class="reports-empty">No ${reportStatusFilter === 'all' ? '' : escapeHtml(reportStatusFilter) + ' '}automation entries recorded.</td></tr>`;
+    return;
+  }
+
+  reportsTableBodyEl.innerHTML = filtered.slice(0, 150).map(item => {
+    const timeStr = item.timestamp ? new Date(item.timestamp).toLocaleTimeString() : '--';
+    const isOk = item.status === 'success' || item.status === 'succeeded';
+    const cls = isOk ? 'rep-status-succeeded' : item.status === 'failed' ? 'rep-status-failed' : 'rep-status-skipped';
+    const details = item.error ? escapeHtml(item.error) : (isOk ? 'Completed' : '--');
+    return `
+      <tr>
+        <td style="font-family:var(--font-mono); white-space:nowrap;">${escapeHtml(timeStr)}</td>
+        <td>${escapeHtml(item.actionType || 'task')}</td>
+        <td>${escapeHtml(item.phoneModel || item.serial)}</td>
+        <td>${escapeHtml(item.waInstance || 'Active Screen')}</td>
+        <td style="font-family:var(--font-mono);">${escapeHtml(item.target || 'Active Chat')}</td>
+        <td><span class="rep-status-pill ${cls}">${escapeHtml(item.status)}</span></td>
+        <td title="${details}">${details}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+document.querySelectorAll('.rep-filter-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.rep-filter-btn').forEach(b => b.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    reportStatusFilter = btn.getAttribute('data-rep-filter') || 'all';
+    renderReports(currentReportSnapshot);
+  });
+});
+
+if (discoverClonesBtnEl) {
+  discoverClonesBtnEl.addEventListener('click', () => {
+    const targets = getBatchActionTargets();
+    if (targets.length === 0) return alert('No USB phones connected.');
+    discoverClonesBtnEl.disabled = true;
+    discoverClonesBtnEl.textContent = 'Scanning...';
+    socket.emit('adb_wa_discover', { targetSerials: targets });
+    logFeed(`Scanning WhatsApp clones across ${targets.length} phone(s)...`);
+  });
+}
+
+if (clearReportsBtnEl) {
+  clearReportsBtnEl.addEventListener('click', () => {
+    socket.emit('adb_reports_clear');
+    logFeed('Cleared automation report logs.');
+  });
+}
+
+if (exportReportsBtnEl) {
+  exportReportsBtnEl.addEventListener('click', () => {
+    const rows = Array.isArray(currentReportSnapshot.entries) ? currentReportSnapshot.entries : [];
+    if (rows.length === 0) return alert('No report entries to export.');
+    const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Time', 'Action', 'Serial', 'Phone', 'WhatsApp Instance', 'Target', 'Status', 'Details'];
+    const lines = [
+      header.join(','),
+      ...rows.map(r => [
+        r.timestamp, r.actionType, r.serial, r.phoneModel, r.waInstance, r.target, r.status, r.error || ''
+      ].map(csvCell).join(','))
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `wtsp-wizard-reports-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    logFeed(`Exported ${rows.length} report rows to CSV.`);
+  });
+}
+
+if (retryFailedBtnEl) {
+  retryFailedBtnEl.addEventListener('click', () => {
+    if (!lastAutomationJob) return;
+    const failedEntries = (currentReportSnapshot.entries || []).filter(e => e.status === 'failed');
+    if (failedEntries.length === 0) return;
+    const failedSerials = Array.from(new Set(failedEntries.map(e => e.serial).filter(s => adbDevices.has(s))));
+    if (failedSerials.length === 0) return alert('Failed phone(s) are currently offline.');
+
+    if (lastAutomationJob.kind === 'broadcast') {
+      const failedNums = Array.from(new Set(
+        failedEntries.map(e => String(e.target || '').replace(/\D/g, '')).filter(n => n.length >= 6)
+      ));
+      const payload = {
+        ...lastAutomationJob.payload,
+        targetSerials: failedSerials,
+        target: failedNums.length > 0 ? failedNums.join(', ') : lastAutomationJob.payload.target
+      };
+      socket.emit('adb_broadcast', payload);
+      logFeed(`Retrying failed broadcast on ${failedSerials.length} phone(s)...`);
+    } else if (lastAutomationJob.kind === 'wa_msg_action') {
+      socket.emit('adb_wa_msg_action', { ...lastAutomationJob.payload, targetSerials: failedSerials });
+      logFeed(`Retrying failed WhatsApp action on ${failedSerials.length} phone(s)...`);
+    }
+  });
+}
+
 if (fireBroadcastBtn) {
   fireBroadcastBtn.addEventListener('click', () => {
     const message = broadcastMessageInput ? broadcastMessageInput.value.trim() : '';
     const target = targetRecipientInput ? targetRecipientInput.value.trim() : '';
     const targets = getBatchActionTargets();
+    const waAccountMode = getWaAccountMode();
 
     if (!message) return alert('Enter a message to send.');
     if (targets.length === 0) return alert('No USB phones connected.');
@@ -1509,9 +1692,11 @@ if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = true;
     const span = fireBroadcastBtn.querySelector('span');
     if (span) span.textContent = 'Sending...';
-    logFeed(`Dispatching to ${target || 'active chats'} from ${targets.length} phone(s)...`);
+    logFeed(`Dispatching (${waAccountMode}) to ${target || 'active chats'} across ${targets.length} phone(s)...`);
 
-    socket.emit('adb_broadcast', { target, message, minDelay, maxDelay, autoSend: true, targetSerials: targets });
+    const payload = { target, message, minDelay, maxDelay, autoSend: true, targetSerials: targets, waAccountMode };
+    lastAutomationJob = { kind: 'broadcast', payload };
+    socket.emit('adb_broadcast', payload);
   });
 }
 
@@ -1521,12 +1706,17 @@ let waCtxState = { serial: null, targets: [], xPct: 45, yPct: 70, targetMode: 'c
 document.querySelectorAll('.console-tab-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const tab = btn.getAttribute('data-tab');
-    document.querySelectorAll('.console-tab-btn').forEach(b => b.classList.remove('is-active'));
-    btn.classList.add('is-active');
+    document.querySelectorAll('.console-tab-btn').forEach(b => {
+      const active = b === btn;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
     const bPanel = document.getElementById('tab-broadcast');
     const mPanel = document.getElementById('tab-msg-actions');
-    if (bPanel) bPanel.style.display = tab === 'broadcast' ? 'block' : 'none';
-    if (mPanel) mPanel.style.display = tab === 'msg-actions' ? 'block' : 'none';
+    const rPanel = document.getElementById('tab-reports');
+    if (bPanel) bPanel.hidden = tab !== 'broadcast';
+    if (mPanel) mPanel.hidden = tab !== 'msg-actions';
+    if (rPanel) rPanel.hidden = tab !== 'reports';
   });
 });
 
@@ -1536,16 +1726,20 @@ function dispatchWaMessageAction(opts) {
     alert('No USB phones connected.');
     return;
   }
+  const waAccountMode = opts.waAccountMode || getWaAccountMode();
   const minDelay = minJitterInput ? Math.max(250, parseFloat(minJitterInput.value) * 600) : 600;
   const maxDelay = maxJitterInput ? Math.max(minDelay, parseFloat(maxJitterInput.value) * 1000) : 1600;
 
-  socket.emit('adb_wa_msg_action', {
+  const payload = {
     ...opts,
+    waAccountMode,
     targetSerials: targets,
     minDelay,
     maxDelay
-  });
-  logFeed(`Running WhatsApp [${opts.action}${opts.emoji ? ' ' + opts.emoji : ''}] on ${targets.length} phone(s) (${opts.targetMode || 'last'})...`);
+  };
+  lastAutomationJob = { kind: 'wa_msg_action', payload };
+  socket.emit('adb_wa_msg_action', payload);
+  logFeed(`Running WhatsApp [${opts.action}${opts.emoji ? ' ' + opts.emoji : ''}] (${waAccountMode}) on ${targets.length} phone(s)...`);
 }
 
 function closeWaContextMenu() {
@@ -1722,7 +1916,7 @@ function renderDiagnosticsBanner(issues) {
   diagBannerEl.style.display = 'flex';
 }
 
-socket.on('initial_state', ({ adbDevices: initialAdb, adbStreamConfig, adbDiagnostics }) => {
+socket.on('initial_state', ({ adbDevices: initialAdb, adbStreamConfig, adbDiagnostics, adbReports }) => {
   adbDevices.clear();
   if (initialAdb) initialAdb.forEach(d => adbDevices.set(d.serial, d));
   if (adbStreamConfig) {
@@ -1732,8 +1926,23 @@ socket.on('initial_state', ({ adbDevices: initialAdb, adbStreamConfig, adbDiagno
     if (slaveFpsSliderEl) { slaveFpsSliderEl.value = adbStreamConfig.slaveMaxFps; syncSlaveFpsSlider?.(); }
   }
   renderDiagnosticsBanner(adbDiagnostics);
+  if (adbReports) renderReports(adbReports);
   renderAndroidGrid(true);
   logFeed(`Ready. ${adbDevices.size} USB device(s) connected.`);
+});
+
+socket.on('adb_reports_update', (snap) => {
+  renderReports(snap);
+});
+
+socket.on('adb_wa_discovered', (res) => {
+  if (discoverClonesBtnEl) {
+    discoverClonesBtnEl.disabled = false;
+    discoverClonesBtnEl.textContent = 'Scan Clones';
+  }
+  const map = res?.instancesBySerial || {};
+  const totalClones = Object.values(map).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+  logFeed(`Detected ${totalClones} WhatsApp account(s) across ${res?.count || 0} phone(s).`);
 });
 
 socket.on('adb_devices_update', (devices) => {
@@ -1880,5 +2089,9 @@ socket.on('operation_error', (data) => {
     fireBroadcastBtn.disabled = false;
     const span = fireBroadcastBtn.querySelector('span');
     if (span) span.textContent = 'Send to Selected';
+  }
+  if (discoverClonesBtnEl) {
+    discoverClonesBtnEl.disabled = false;
+    discoverClonesBtnEl.textContent = 'Scan Clones';
   }
 });

@@ -23,6 +23,8 @@ import {
   findLastMessageTarget
 } from '../src/core/WhatsAppAndroidBot.js';
 import { SessionManager } from '../src/core/SessionManager.js';
+import { ReportStore } from '../src/core/ReportStore.js';
+import { parseUsersList, isWhatsAppPackage, isWhatsAppLoginScreen } from '../src/core/WhatsAppAndroidBot.js';
 
 test('AntiBanGuard.sanitizeTarget rejects invalid inputs and formats valid ones', () => {
   assert.equal(AntiBanGuard.sanitizeTarget(''), null);
@@ -367,5 +369,139 @@ test('WhatsAppAndroidBot parses UI XML, locates last message, overflow menu, rea
   assert.equal(res.results[0].status, 'done');
   assert.equal(ops[0].op, 'longPress');
   assert.ok(ops.filter(o => o.op === 'tap').length >= 4); // overflow + pin + 7 days + confirm pin
+  bridge.destroy();
+});
+
+test('ReportStore tracks run summary, persists entries to JSON, and clears cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wtsp-reports-'));
+  try {
+    const store = new ReportStore({ dataRoot: tmpDir });
+    const run = store.startRun({ type: 'broadcast', target: '2 numbers', total: 4 });
+    store.recordItem({ runId: run.id, actionType: 'broadcast', serial: 'P1', phoneModel: 'SM-A135F', waInstance: 'WhatsApp', target: '91111', status: 'succeeded' });
+    store.recordItem({ runId: run.id, actionType: 'broadcast', serial: 'P1', phoneModel: 'SM-A135F', waInstance: 'WA Business', target: '91222', status: 'succeeded' });
+    store.recordItem({ runId: run.id, actionType: 'broadcast', serial: 'P2', phoneModel: 'SM-G998B', waInstance: 'WhatsApp', target: '91333', status: 'failed', error: 'Offline' });
+    store.recordItem({ runId: run.id, actionType: 'broadcast', serial: 'P2', phoneModel: 'SM-G998B', waInstance: 'WhatsApp (Dual Messenger)', target: '91444', status: 'skipped', error: 'Not logged in' });
+    store.finishRun(false);
+
+    const snap = store.getSnapshot();
+    assert.equal(snap.summary.total, 4);
+    assert.equal(snap.summary.succeeded, 2);
+    assert.equal(snap.summary.failed, 1);
+    assert.equal(snap.summary.skipped, 1);
+    assert.equal(snap.summary.successRate, 67);
+
+    // Reload from disk to confirm persistence
+    const reloaded = new ReportStore({ dataRoot: tmpDir });
+    const snap2 = reloaded.getSnapshot();
+    assert.equal(snap2.entries.length, 4);
+    assert.equal(snap2.summary.succeeded, 2);
+
+    const cleared = reloaded.clear();
+    assert.equal(cleared.summary.total, 0);
+    assert.equal(cleared.entries.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('WhatsApp clone helpers & AdbFleetBridge discover primary and Dual Messenger clones', async () => {
+  const users = parseUsersList(
+    'Users:\n\tUserInfo{0:Saurav G:c13} running\n\tUserInfo{95:DUAL_APP:20001010} running\n'
+  );
+  assert.deepEqual(users, [
+    { userId: 0, name: 'Saurav G' },
+    { userId: 95, name: 'DUAL_APP' }
+  ]);
+
+  assert.equal(isWhatsAppPackage('com.whatsapp'), true);
+  assert.equal(isWhatsAppPackage('com.whatsapp.w4b'), true);
+  assert.equal(isWhatsAppPackage('com.android.chrome'), false);
+
+  const loginNodes = parseUiNodes('<hierarchy><node text="Welcome to WhatsApp" bounds="[100,200][800,300]" /><node text="Agree and continue" bounds="[100,1400][900,1500]" /></hierarchy>');
+  const chatNodes = parseUiNodes('<hierarchy><node text="Chats" bounds="[40,100][300,180]" /><node text="Meta AI" bounds="[100,500][900,650]" /></hierarchy>');
+  assert.equal(isWhatsAppLoginScreen(loginNodes), true);
+  assert.equal(isWhatsAppLoginScreen(chatNodes), false);
+
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('DEV1', { serial: 'DEV1', model: 'SM-A135F', resolution: { width: 1080, height: 1920 }, status: 'online' });
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('pm list users')) {
+      return Buffer.from('Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{95:DUAL_APP:20001010} running\n');
+    }
+    if (cmd.includes('pm list packages --user 0')) {
+      return Buffer.from('package:com.android.settings\npackage:com.whatsapp\npackage:com.whatsapp.w4b\n');
+    }
+    if (cmd.includes('pm list packages --user 95')) {
+      return Buffer.from('package:com.whatsapp\npackage:com.google.android.gms\n');
+    }
+    if (cmd.includes('resolve-activity') && cmd.includes('com.whatsapp.w4b')) {
+      return Buffer.from('priority=0\ncom.whatsapp.w4b/com.whatsapp.Main\n');
+    }
+    if (cmd.includes('resolve-activity')) {
+      return Buffer.from('priority=0\ncom.whatsapp/.Main\n');
+    }
+    return Buffer.from('');
+  };
+
+  const instances = await bridge.discoverWhatsAppInstances('DEV1');
+  assert.equal(instances.length, 3);
+  assert.equal(instances[0].userId, 0);
+  assert.equal(instances[0].packageName, 'com.whatsapp');
+  assert.equal(instances[1].packageName, 'com.whatsapp.w4b');
+  assert.equal(instances[2].userId, 95);
+  assert.equal(instances[2].label, 'WhatsApp (Dual Messenger)');
+  bridge.destroy();
+});
+
+test('broadcastWhatsApp all_clones skips unregistered clone, reassigns number, and records analytics report', async () => {
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('DEV1', {
+    serial: 'DEV1',
+    model: 'SM-A135F',
+    resolution: { width: 1080, height: 1920 },
+    status: 'online',
+    waInstances: [
+      { userId: 0, packageName: 'com.whatsapp', activity: 'com.whatsapp/.Main', label: 'WhatsApp' },
+      { userId: 95, packageName: 'com.whatsapp', activity: 'com.whatsapp/.Main', label: 'WhatsApp (Dual Messenger)' }
+    ]
+  });
+
+  let currentUser = 0;
+  const sentUrls = [];
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('am start')) {
+      const userIdx = args.indexOf('--user');
+      currentUser = userIdx !== -1 ? Number(args[userIdx + 1]) : 0;
+      const dIdx = args.indexOf('-d');
+      if (dIdx !== -1) sentUrls.push({ user: currentUser, url: args[dIdx + 1] });
+      return Buffer.from('Starting: Intent');
+    }
+    if (cmd.includes('uiautomator')) {
+      if (currentUser === 95) {
+        return Buffer.from('<hierarchy><node text="Agree and continue" bounds="[100,1500][900,1600]" /></hierarchy>');
+      }
+      return Buffer.from('<hierarchy><node text="Chats" bounds="[100,100][300,180]" /></hierarchy>');
+    }
+    return Buffer.from('OK');
+  };
+  bridge._tapWhatsAppSendButton = async () => true;
+
+  const res = await bridge.broadcastWhatsApp({
+    target: '919111111111, 919222222222',
+    message: 'Hello test',
+    minDelay: 10,
+    maxDelay: 10,
+    autoSend: true,
+    targetSerials: ['DEV1'],
+    waAccountMode: 'all_clones'
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.summary.succeeded, 2);
+  assert.equal(res.summary.skipped, 1);
+  assert.equal(sentUrls.length, 2);
+  assert.ok(sentUrls.every(x => x.user === 0));
   bridge.destroy();
 });

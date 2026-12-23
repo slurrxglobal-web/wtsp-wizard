@@ -281,6 +281,25 @@ app.post('/api/adb/wa-msg-abort', (_req, res) => {
   res.json(adbBridge.abortWhatsAppMessageAction());
 });
 
+app.get('/api/adb/reports', (_req, res) => {
+  const snap = adbBridge.reports ? adbBridge.reports.getSnapshot() : { activeRun: null, summary: {}, entries: [] };
+  res.json({ ok: true, ...snap });
+});
+
+app.post('/api/adb/reports/clear', (_req, res) => {
+  const snap = adbBridge.reports ? adbBridge.reports.clear() : { activeRun: null, summary: {}, entries: [] };
+  res.json({ ok: true, ...snap });
+});
+
+app.post('/api/adb/wa-discover', async (req, res) => {
+  try {
+    const result = await adbBridge.discoverFleetWhatsAppInstances(req.body?.targetSerials || null);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Set master device
 app.post('/api/adb/master', (req, res) => {
   const { serial } = req.body;

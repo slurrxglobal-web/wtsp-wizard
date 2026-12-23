@@ -1360,3 +1360,206 @@ dialog.native-dialog::backdrop {
 
 .lock-device-row code { font-family: var(--font-mono); color: var(--text-primary); font-weight: 600; }
 .lock-actions { display: flex; justify-content: center; }
+
+[hidden] { display: none !important; }
+
+.console-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tab-count-badge {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.console-global-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+  padding-bottom: 4px;
+}
+
+.mode-inline-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mode-select {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  min-width: 175px;
+}
+
+.wa-clone-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.reports-panel {
+  padding-top: 8px;
+  padding-bottom: 10px;
+}
+
+.reports-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.reports-kpis {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.kpi-pill strong {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.kpi-pill.is-ok strong { color: #4ade80; }
+.kpi-pill.is-bad strong { color: #f87171; }
+.kpi-pill.is-warn strong { color: #fbbf24; }
+
+.reports-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 170px;
+}
+
+.reports-progress-track {
+  width: 96px;
+  height: 6px;
+  background: var(--bg-elevated);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.reports-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.reports-progress-text {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.reports-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.table-wrapper {
+  max-height: 190px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-input);
+}
+
+.reports-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.reports-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #14161c;
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.reports-table tbody td {
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  vertical-align: middle;
+}
+
+.reports-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.reports-empty {
+  text-align: center;
+  color: var(--text-muted) !important;
+  padding: 18px 10px !important;
+}
+
+.rep-status-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.rep-status-succeeded {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.rep-status-failed {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.rep-status-skipped {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}

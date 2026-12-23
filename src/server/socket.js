@@ -73,6 +73,10 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       io.emit('adb_master_changed', { masterSerial });
     });
 
+    adbBridge.on('reports_updated', (snap) => {
+      io.emit('adb_reports_update', snap);
+    });
+
     adbBridge.on('action_started', (data) => io.emit('action_started', data));
     adbBridge.on('action_progress', (data) => io.emit('action_progress', data));
     adbBridge.on('action_completed', (data) => io.emit('action_completed', data));
@@ -129,6 +133,7 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       adbDevices: adbBridge ? adbBridge.getAllDevices() : [],
       adbStreamConfig: adbBridge ? adbBridge.getStreamConfig() : null,
       adbDiagnostics: adbBridge ? adbBridge.pendingDiagnostics : [],
+      adbReports: adbBridge?.reports ? adbBridge.reports.getSnapshot() : null,
       puppetSessions: puppeteerFleet ? puppeteerFleet.getAllSessions() : []
     });
 
@@ -369,6 +374,21 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
 
     socket.on('adb_wa_msg_abort', () => {
       if (adbBridge) adbBridge.abortWhatsAppMessageAction();
+    });
+
+    socket.on('adb_wa_discover', async (payload = {}) => {
+      if (!adbBridge) return;
+      try {
+        const res = await adbBridge.discoverFleetWhatsAppInstances(payload?.targetSerials || null);
+        socket.emit('adb_wa_discovered', res);
+      } catch (err) {
+        socket.emit('operation_error', { message: `WhatsApp Clone Scan: ${err.message}` });
+      }
+    });
+
+    socket.on('adb_reports_clear', () => {
+      if (!adbBridge?.reports) return;
+      adbBridge.reports.clear();
     });
 
     // ── Baileys session events ──────────────────────────────────────────────
