@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
@@ -75,6 +76,10 @@ export class AdbFleetBridge extends EventEmitter {
     this.daemonStarted = false;
     this.scrcpyStreams = new Map();
     this.scrcpyRetryAfter = new Map();
+    this.quirksFile = !options.skipInit
+      ? path.join(options.dataRoot || os.tmpdir(), 'wtsp-device-quirks.json')
+      : null;
+    this.nativeResOnly = this._loadNativeResQuirks();
     this.shellProcs = new Map();
     this.usePersistentShell = !options.skipInit && this.adbExe !== 'mock-adb';
     this.nextScrcpyPort = SCRCPY_BASE_PORT;
@@ -90,6 +95,25 @@ export class AdbFleetBridge extends EventEmitter {
         this.scanDevices(false, false).catch(() => {});
       }, 15000);
     }
+  }
+
+  _loadNativeResQuirks() {
+    try {
+      if (this.quirksFile && fs.existsSync(this.quirksFile)) {
+        const data = JSON.parse(fs.readFileSync(this.quirksFile, 'utf8'));
+        if (Array.isArray(data?.nativeResOnly)) return new Set(data.nativeResOnly);
+      }
+    } catch {}
+    return new Set();
+  }
+
+  _saveNativeResQuirk(serial) {
+    this.nativeResOnly.add(serial);
+    if (!this.quirksFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.quirksFile), { recursive: true });
+      fs.writeFileSync(this.quirksFile, JSON.stringify({ nativeResOnly: Array.from(this.nativeResOnly) }, null, 2));
+    } catch {}
   }
 
   async _checkFfmpeg() {
@@ -208,13 +232,18 @@ export class AdbFleetBridge extends EventEmitter {
       const foundSerials = new Set();
       let changed = false;
 
+      const newEntries = parsedDevices.filter(e => !this.devices.has(e.serial));
       for (const entry of parsedDevices) {
-        const { serial, connectionType } = entry;
-        foundSerials.add(serial);
+        foundSerials.add(entry.serial);
+      }
 
-        if (!this.devices.has(serial)) {
-          const model = entry.model || (await this.fetchDeviceModel(serial));
-          const resolution = await this.fetchDeviceResolution(serial);
+      if (newEntries.length > 0) {
+        await Promise.all(newEntries.map(async (entry) => {
+          const { serial, connectionType } = entry;
+          const [model, resolution] = await Promise.all([
+            entry.model ? Promise.resolve(entry.model) : this.fetchDeviceModel(serial),
+            this.fetchDeviceResolution(serial)
+          ]);
 
           const devData = {
             serial,
@@ -234,7 +263,7 @@ export class AdbFleetBridge extends EventEmitter {
           changed = true;
           console.log(`[AdbFleetBridge] Discovered ${connectionType.toUpperCase()} unit: ${serial} (${devData.model})`);
           this.emit('device_connected', devData);
-        }
+        }));
       }
 
       for (const [serial] of this.devices) {
@@ -885,7 +914,7 @@ export class AdbFleetBridge extends EventEmitter {
       dev.streamMode = this.hasScrcpy ? 'connecting' : 'snapshot';
     }
 
-    const devices = await this.scanDevices(true, true);
+    const devices = await this.scanDevices(false, true);
     return devices;
   }
 
@@ -1058,13 +1087,14 @@ export class AdbFleetBridge extends EventEmitter {
     const isMaster = (serial === this.masterSerial);
     const cfg = this.streamConfig;
     const port = this.nextScrcpyPort++;
+    const useNativeRes = this.nativeResOnly.has(serial);
 
     const stream = new ScrcpyDeviceStream({
       adbExe: this.adbExe,
       serial,
       port,
       isMaster,
-      maxSize: isMaster ? cfg.masterMaxSize : cfg.slaveMaxSize,
+      maxSize: useNativeRes ? 0 : (isMaster ? cfg.masterMaxSize : cfg.slaveMaxSize),
       maxFps: isMaster ? cfg.masterMaxFps : cfg.slaveMaxFps,
       bitRate: isMaster ? cfg.masterBitRate : cfg.slaveBitRate
     });
@@ -1077,7 +1107,7 @@ export class AdbFleetBridge extends EventEmitter {
 
     stream.on('stream_meta', (meta) => {
       if (dev) {
-        dev.streamMode = 'h264';
+        dev.streamMode = meta.codec || 'h264';
         dev.resolution = { width: meta.width, height: meta.height };
       }
       this.emit('stream_meta', meta);
@@ -1098,23 +1128,30 @@ export class AdbFleetBridge extends EventEmitter {
       this.emit('devices_updated', this.getAllDevices());
     });
 
-    stream.on('error', (err) => {
-      console.log(`[AdbFleetBridge] Scrcpy stream error on ${serial}: ${err.message}`);
+    const handleScrcpyFailure = (err, fallbackMode) => {
+      console.log(`[AdbFleetBridge] Scrcpy stream stopped on ${serial}: ${err.message}`);
       this.scrcpyStreams.delete(serial);
-      this.scrcpyRetryAfter.set(serial, Date.now() + 5000);
+      if ((err.needsNativeResRetry || stream.needsNativeResRetry) && !this.nativeResOnly.has(serial)) {
+        this._saveNativeResQuirk(serial);
+        this.scrcpyRetryAfter.delete(serial);
+        console.log(`[AdbFleetBridge] Retrying ${serial} immediately in native-resolution compatibility mode...`);
+        setTimeout(() => {
+          if (this.isStreaming && this.devices.has(serial)) this._startScrcpyStream(serial);
+        }, 50);
+        return;
+      }
+      this.scrcpyRetryAfter.set(serial, Date.now() + 4000);
       if (dev) {
-        dev.streamMode = 'reconnecting';
+        dev.streamMode = fallbackMode;
         dev.controlReady = false;
       }
-    });
+    };
+
+    stream.on('error', (err) => handleScrcpyFailure(err, 'reconnecting'));
 
     stream.start().catch((err) => {
-      console.log(`[AdbFleetBridge] Scrcpy start failed for ${serial}: ${err.message}`);
-      this.scrcpyStreams.delete(serial);
-      this.scrcpyRetryAfter.set(serial, Date.now() + 5000);
-      if (dev) {
-        dev.streamMode = 'fallback';
-        dev.controlReady = false;
+      handleScrcpyFailure(err, 'fallback');
+      if (!err.needsNativeResRetry && dev) {
         dev.fault = dev.fault || { code: 'SCRCPY_START_FAILED', message: err.message };
         this.emit('device_fault', { serial, ...dev.fault });
       }

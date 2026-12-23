@@ -236,7 +236,7 @@ test('Scrcpy binary encoders produce exact scrcpy 5.2 wire packets', () => {
   assert.equal(clip.subarray(14).toString('utf8'), 'Hi 🔥');
 });
 
-test('ScrcpyVideoParser handles split chunks, config flag, and keyframe flag accurately', () => {
+test('ScrcpyVideoParser handles scrcpy 5.2 session meta, split chunks, config flag, and keyframe flag accurately', () => {
   const parser = new ScrcpyVideoParser();
   const metas = [];
   const packets = [];
@@ -244,27 +244,28 @@ test('ScrcpyVideoParser handles split chunks, config flag, and keyframe flag acc
   parser.on('packet', (p) => packets.push(p));
 
   const dummy = Buffer.from([0x00]);
-  const streamMeta = Buffer.alloc(12);
-  streamMeta.write('h264', 0, 'ascii');
-  streamMeta.writeUInt32BE(960, 4);
-  streamMeta.writeUInt32BE(1920, 8);
+  const codec = Buffer.from('h264', 'ascii');
+  const sessionMeta = Buffer.alloc(12);
+  sessionMeta.writeUInt32BE(0x80000000, 0);
+  sessionMeta.writeUInt32BE(960, 4);
+  sessionMeta.writeUInt32BE(1920, 8);
 
   const cfgPayload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1e]);
   const cfgHeader = Buffer.alloc(12);
-  cfgHeader.writeBigUInt64BE(1n << 63n, 0);
+  cfgHeader.writeBigUInt64BE(1n << 62n, 0);
   cfgHeader.writeUInt32BE(cfgPayload.length, 8);
 
   const idrPayload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
   const idrHeader = Buffer.alloc(12);
-  idrHeader.writeBigUInt64BE((1n << 62n) | 12345n, 0);
+  idrHeader.writeBigUInt64BE((1n << 61n) | 12345n, 0);
   idrHeader.writeUInt32BE(idrPayload.length, 8);
 
-  const full = Buffer.concat([dummy, streamMeta, cfgHeader, cfgPayload, idrHeader, idrPayload]);
+  const full = Buffer.concat([dummy, codec, sessionMeta, cfgHeader, cfgPayload, idrHeader, idrPayload]);
   // Feed byte-by-byte in awkward slices to verify streaming boundary handling
-  parser.push(full.subarray(0, 5));
-  parser.push(full.subarray(5, 19));
-  parser.push(full.subarray(19, 36));
-  parser.push(full.subarray(36));
+  parser.push(full.subarray(0, 3));
+  parser.push(full.subarray(3, 14));
+  parser.push(full.subarray(14, 29));
+  parser.push(full.subarray(29));
 
   assert.equal(metas.length, 1);
   assert.deepEqual(metas[0], { codec: 'h264', width: 960, height: 1920 });

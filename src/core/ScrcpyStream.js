@@ -34,10 +34,9 @@ export const KEY_ACTION = {
   UP: 1
 };
 
-const CODEC_HEADER_LEN = 12;
-const FRAME_META_LEN = 12;
 const MAX_PACKET_BYTES = 16 * 1024 * 1024;
 const POINTER_ID_FINGER = -2n;
+const SESSION_MARKER_U32 = 0x80000000;
 
 /**
  * Encodes a 32-byte TYPE_INJECT_TOUCH_EVENT binary control packet.
@@ -77,7 +76,6 @@ export function encodeTouchPacket({
 
 /**
  * Encodes a 21-byte TYPE_INJECT_SCROLL_EVENT binary control packet.
- * Uses scrcpy 2.0+ i16 fixed-point representation (range [-16, 16] scaled by 2048).
  */
 export function encodeScrollPacket({ x, y, width, height, hScroll = 0, vScroll = 0, buttons = 0 }) {
   const buf = Buffer.allocUnsafe(21);
@@ -99,7 +97,7 @@ export function encodeScrollPacket({ x, y, width, height, hScroll = 0, vScroll =
   buf.writeUInt16BE(h, 11);
   buf.writeInt16BE(toFixed16(hScroll), 13);
   buf.writeInt16BE(toFixed16(vScroll), 15);
-  buf.writeInt32BE(buttons >>> 0, 17);
+  buf.writeUInt32BE(buttons >>> 0, 17);
   return buf;
 }
 
@@ -155,13 +153,20 @@ export function encodeEmptyControlPacket(type) {
 }
 
 /**
- * Stateful parser for scrcpy video TCP stream (dummy byte + 12B stream meta + 12B frame meta).
+ * Stateful parser for scrcpy-server 5.2 video TCP stream:
+ *   [1B dummy 0x00]
+ *   [4B codec ('h264' / 'vp8\0' / ...)]
+ *   Repeating frames / session-meta:
+ *     - If u32BE(0) === 0x80000000 -> 12B session meta: [0x80000000, width(u32BE), height(u32BE)]
+ *     - Else -> 12B frame meta: [ptsAndFlags(u64BE), packetSize(u32BE)] + payload
+ *       where bit 62 (0x4000...) = CONFIG (SPS/PPS), bit 61 (0x2000...) = KEYFRAME (IDR).
+ *   Also handles standard 12-byte scrcpy 3.x stream meta if width/height follow codec directly.
  */
 export class ScrcpyVideoParser extends EventEmitter {
   constructor() {
     super();
     this.buf = Buffer.alloc(0);
-    this.phase = 'init'; // 'init' -> 'stream_meta' -> 'frame_header' -> 'frame_body'
+    this.phase = 'init'; // 'init' -> 'codec_id' -> 'frame_header' -> 'frame_body'
     this.codec = 'h264';
     this.width = 0;
     this.height = 0;
@@ -178,46 +183,73 @@ export class ScrcpyVideoParser extends EventEmitter {
 
       if (this.phase === 'init') {
         if (this.buf.length < 1) break;
-        // scrcpy sends a 1-byte dummy 0x00 when send_dummy_byte=true, unless 'h264' starts at 0
         if (this.buf[0] === 0x00) {
           this.buf = this.buf.subarray(1);
         }
-        this.phase = 'stream_meta';
+        this.phase = 'codec_id';
         progress = true;
         continue;
       }
 
-      if (this.phase === 'stream_meta') {
-        if (this.buf.length < CODEC_HEADER_LEN) break;
-        const header = this.buf.subarray(0, CODEC_HEADER_LEN);
-        this.buf = this.buf.subarray(CODEC_HEADER_LEN);
-
-        const rawCodec = header.subarray(0, 4).toString('ascii').replace(/\0/g, '');
+      if (this.phase === 'codec_id') {
+        if (this.buf.length < 4) break;
+        const rawCodec = this.buf.subarray(0, 4).toString('ascii').replace(/\0/g, '');
         this.codec = rawCodec || 'h264';
-        this.width = header.readUInt32BE(4);
-        this.height = header.readUInt32BE(8);
-
-        this.emit('stream_meta', { codec: this.codec, width: this.width, height: this.height });
+        this.buf = this.buf.subarray(4);
         this.phase = 'frame_header';
         progress = true;
         continue;
       }
 
       if (this.phase === 'frame_header') {
-        if (this.buf.length < FRAME_META_LEN) break;
+        if (this.buf.length < 12) break;
+
+        const firstWord = this.buf.readUInt32BE(0);
+        if (firstWord === SESSION_MARKER_U32) {
+          // 12B writeSessionMeta packet: [0x80000000, width, height]
+          this.width = this.buf.readUInt32BE(4);
+          this.height = this.buf.readUInt32BE(8);
+          this.buf = this.buf.subarray(12);
+          this.emit('stream_meta', { codec: this.codec, width: this.width, height: this.height });
+          progress = true;
+          continue;
+        }
+
+        // Standard scrcpy 3.x fallback: if width/height appeared right after codec (w<=8192, h<=8192, third word looks like ptsFlags)
+        if (this.width === 0 && firstWord > 0 && firstWord <= 8192) {
+          const secondWord = this.buf.readUInt32BE(4);
+          if (secondWord > 0 && secondWord <= 8192) {
+            this.width = firstWord;
+            this.height = secondWord;
+            this.buf = this.buf.subarray(8);
+            this.emit('stream_meta', { codec: this.codec, width: this.width, height: this.height });
+            progress = true;
+            continue;
+          }
+        }
+
         const ptsFlags = this.buf.readBigUInt64BE(0);
         const packetSize = this.buf.readUInt32BE(8);
-        this.buf = this.buf.subarray(FRAME_META_LEN);
+        this.buf = this.buf.subarray(12);
 
-        if (packetSize <= 0 || packetSize > MAX_PACKET_BYTES) {
+        if (packetSize === 0) {
+          progress = true;
+          continue;
+        }
+        if (packetSize > MAX_PACKET_BYTES) {
           this.emit('error', new Error(`Invalid scrcpy frame packet size: ${packetSize}`));
           this.buf = Buffer.alloc(0);
           return;
         }
 
-        const isConfig = Boolean((ptsFlags >> 63n) & 1n);
-        const isKeyFrame = Boolean((ptsFlags >> 62n) & 1n);
-        const pts = Number(ptsFlags & 0x3fffffffffffffffn);
+        // scrcpy 5.2 uses bit 62 = CONFIG, bit 61 = KEY_FRAME; standard 3.x uses bit 63 = CONFIG, bit 62 = KEY_FRAME
+        const isBit63 = Boolean((ptsFlags >> 63n) & 1n);
+        const isBit62 = Boolean((ptsFlags >> 62n) & 1n);
+        const isBit61 = Boolean((ptsFlags >> 61n) & 1n);
+        const isConfig = isBit63 || isBit62;
+        const isKeyFrame = !isConfig && isBit61;
+        const pts = Number(ptsFlags & 0x1fffffffffffffffn);
+
         this.pendingMeta = { isConfig, isKeyFrame, pts, packetSize };
         this.phase = 'frame_body';
         progress = true;
@@ -235,12 +267,29 @@ export class ScrcpyVideoParser extends EventEmitter {
         this.pendingMeta = null;
         this.phase = 'frame_header';
 
+        // Extra NAL verification for H.264 in case a frame lacks flag bits
+        let isConfig = meta.isConfig;
+        let isKeyFrame = meta.isKeyFrame;
+        if (this.codec === 'h264' && data.length >= 5) {
+          const offset = (data[2] === 1) ? 3 : (data[3] === 1 ? 4 : -1);
+          if (offset !== -1) {
+            const nalType = data[offset] & 0x1f;
+            if (nalType === 7 || nalType === 8) {
+              isConfig = true;
+              isKeyFrame = false;
+            } else if (nalType === 5) {
+              isConfig = false;
+              isKeyFrame = true;
+            }
+          }
+        }
+
         this.emit('packet', {
           codec: this.codec,
           width: this.width,
           height: this.height,
-          isConfig: meta.isConfig,
-          isKeyFrame: meta.isKeyFrame,
+          isConfig,
+          isKeyFrame,
           pts: meta.pts,
           data
         });
@@ -250,9 +299,6 @@ export class ScrcpyVideoParser extends EventEmitter {
   }
 }
 
-/**
- * Finds an available local TCP port so parallel device streams never collide.
- */
 function findFreePort(preferredPort = 0) {
   return new Promise((resolve) => {
     const srv = net.createServer();
@@ -272,9 +318,12 @@ function findFreePort(preferredPort = 0) {
   });
 }
 
+// Track devices that already have matching scrcpy-server pushed in this app run
+const pushedDevices = new Map(); // serial -> fileSize
+
 /**
- * Manages ultra-low-latency raw H.264 video + binary control sockets via scrcpy-server 5.2
- * for a single Android device (zero FFmpeg re-encoding, <10ms GPU WebCodecs playback, <2ms touch).
+ * Manages ultra-low-latency raw H.264/VP8 video + binary control sockets via scrcpy-server 5.2
+ * for a single Android device.
  */
 export class ScrcpyDeviceStream extends EventEmitter {
   constructor({
@@ -285,6 +334,7 @@ export class ScrcpyDeviceStream extends EventEmitter {
     maxSize = null,
     maxFps = null,
     bitRate = null,
+    videoCodec = 'h264',
     serverPath = null
   }) {
     super();
@@ -293,9 +343,10 @@ export class ScrcpyDeviceStream extends EventEmitter {
     this.preferredPort = port;
     this.port = port;
     this.isMaster = isMaster;
-    this.maxSize = maxSize || (isMaster ? 960 : 480);
+    this.maxSize = maxSize !== null ? maxSize : (isMaster ? 960 : 480);
     this.maxFps = maxFps || (isMaster ? 60 : 30);
-    this.bitRate = bitRate || (isMaster ? 5000000 : 1200000);
+    this.bitRate = bitRate || (isMaster ? 4000000 : 1200000);
+    this.videoCodec = videoCodec;
     this.serverPath = serverPath || ScrcpyDeviceStream.findServerBinary();
     this.scid = (Math.floor(Math.random() * 0x70000000) + 0x10000000).toString(16);
 
@@ -308,11 +359,12 @@ export class ScrcpyDeviceStream extends EventEmitter {
 
     this.width = 0;
     this.height = 0;
-    this.codec = 'h264';
+    this.codec = videoCodec;
     this.lastConfigPacket = null;
     this.lastKeyframePacket = null;
     this.clipboardSeq = 1n;
     this.fault = null;
+    this.needsNativeResRetry = false;
   }
 
   static findServerBinary() {
@@ -343,8 +395,11 @@ export class ScrcpyDeviceStream extends EventEmitter {
 
     if (text.includes('SecurityException') || text.includes('INJECT_EVENTS')) {
       this._reportFault('INJECT_EVENTS_DENIED', 'Touch permission blocked. Enable "USB Debugging (Security settings)" in Developer Options.');
+    } else if (text.includes('stack corruption detected') || text.includes('Aborted')) {
+      this.needsNativeResRetry = true;
     } else if (text.includes('MediaCodec') && (text.includes('Exception') || text.includes('error'))) {
-      this._reportFault('ENCODER_ERROR', 'Phone hardware video encoder rejected current resolution/bitrate. Try Lower FPS/Quality.');
+      this.needsNativeResRetry = true;
+      this._reportFault('ENCODER_ERROR', 'Phone hardware video encoder rejected stream settings; retrying native compatibility mode.');
     } else if (text.includes('unauthorized')) {
       this._reportFault('USB_UNAUTHORIZED', 'Tap "Allow USB Debugging" on the phone screen.');
     }
@@ -361,45 +416,57 @@ export class ScrcpyDeviceStream extends EventEmitter {
       throw new Error('scrcpy-server binary not found');
     }
 
+    const statSize = fs.statSync(this.serverPath).size;
     this.port = await findFreePort(this.preferredPort);
 
-    // 1. Push scrcpy-server to device
-    await this._runAdb(['-s', this.serial, 'push', this.serverPath, '/data/local/tmp/scrcpy-server.jar'], 10000);
+    // 1. Push scrcpy-server only once per device size match for instant startup
+    const pushPromise = (pushedDevices.get(this.serial) === statSize)
+      ? Promise.resolve()
+      : this._runAdb(['-s', this.serial, 'push', this.serverPath, '/data/local/tmp/scrcpy-server.jar'], 10000)
+          .then(() => pushedDevices.set(this.serial, statSize));
+
+    await pushPromise;
 
     // 2. Setup clean ADB port forwarding
-    await this._runAdb(['-s', this.serial, 'forward', '--remove', `tcp:${this.port}`]).catch(() => {});
     await this._runAdb(['-s', this.serial, 'forward', `tcp:${this.port}`, `localabstract:scrcpy_${this.scid}`]);
 
     if (this.stopped) return;
 
-    // 3. Launch scrcpy-server with video + binary control socket + stream/frame metadata
-    this.srvProc = spawn(this.adbExe, [
+    // 3. Build scrcpy-server arguments (omit default video/h264 flags & max_size=0 to avoid Exynos ACodec crashes)
+    const serverArgs = [
       '-s', this.serial, 'shell',
       'CLASSPATH=/data/local/tmp/scrcpy-server.jar',
       'app_process', '/', 'com.genymobile.scrcpy.Server', SCRCPY_SERVER_VERSION,
       `scid=${this.scid}`,
       'log_level=info',
-      'video=true',
       'audio=false',
       'control=true',
       'cleanup=false',
-      `max_size=${this.maxSize}`,
       `max_fps=${this.maxFps}`,
       `video_bit_rate=${this.bitRate}`,
-      'video_codec=h264',
-      'video_codec_options=i-frame-interval=1',
       'tunnel_forward=true',
       'send_device_meta=false',
       'send_stream_meta=true',
       'send_frame_meta=true',
       'send_dummy_byte=true'
-    ], { windowsHide: true });
+    ];
+    if (this.videoCodec && this.videoCodec !== 'h264') {
+      serverArgs.push(`video_codec=${this.videoCodec}`);
+    }
+    if (this.maxSize > 0) {
+      serverArgs.push(`max_size=${this.maxSize}`);
+    }
+
+    this.srvProc = spawn(this.adbExe, serverArgs, { windowsHide: true });
 
     this.srvProc.stdout.on('data', d => this._inspectServerLog(d));
     this.srvProc.stderr.on('data', d => this._inspectServerLog(d));
     this.srvProc.on('close', (code) => {
       if (!this.stopped) {
-        this._fail(new Error(`scrcpy-server exited (${code})`));
+        if (code === 134 || code === 139) this.needsNativeResRetry = true;
+        const err = new Error(`scrcpy-server exited (${code})`);
+        err.needsNativeResRetry = this.needsNativeResRetry;
+        this._fail(err);
       }
     });
 
@@ -452,16 +519,19 @@ export class ScrcpyDeviceStream extends EventEmitter {
       sock.on('error', () => {});
       sock.on('close', () => {
         if (this.stopped) return;
-        if (!gotData && attempts < 28) {
+        if (!gotData && attempts < 45) {
           setTimeout(() => {
             this._connectSockets(attempts + 1).then(resolve).catch(reject);
-          }, 120);
+          }, 50);
         } else if (!gotData) {
           const err = new Error('Timed out waiting for scrcpy video stream');
+          err.needsNativeResRetry = this.needsNativeResRetry;
           this._fail(err);
           reject(err);
         } else {
-          this._fail(new Error('scrcpy video socket closed'));
+          const err = new Error('scrcpy video socket closed');
+          err.needsNativeResRetry = this.needsNativeResRetry;
+          this._fail(err);
         }
       });
 
@@ -485,18 +555,13 @@ export class ScrcpyDeviceStream extends EventEmitter {
       this.emit('control_ready', { serial: this.serial });
     });
 
-    // Drain DeviceMessage responses (clipboard acks, etc.) so socket never stalls
     ctrl.on('data', () => {});
-
-    ctrl.on('error', () => {
-      this.controlReady = false;
-    });
-
+    ctrl.on('error', () => { this.controlReady = false; });
     ctrl.on('close', () => {
       this.controlReady = false;
       this.controlSock = null;
       if (!this.stopped && attempts < 5) {
-        setTimeout(() => this._connectControlSocket(attempts + 1), 200);
+        setTimeout(() => this._connectControlSocket(attempts + 1), 150);
       }
     });
   }
@@ -559,7 +624,6 @@ export class ScrcpyDeviceStream extends EventEmitter {
     if (isAscii && utf8Len <= 280) {
       return this._writeControl(encodeTextPacket(str));
     }
-    // Use SetClipboard + Paste for emojis, non-Latin text, or multi-line messages
     this.clipboardSeq += 1n;
     return this._writeControl(encodeSetClipboardPacket(str, { sequence: this.clipboardSeq, paste: true }));
   }

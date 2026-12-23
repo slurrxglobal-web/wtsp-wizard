@@ -55,7 +55,7 @@ export function createStudioServer(options = {}) {
   });
   const actionDispatcher = new ActionDispatcher(sessionManager);
   const puppeteerFleet = new PuppeteerFleet();
-  const adbBridge = new AdbFleetBridge();
+  const adbBridge = new AdbFleetBridge({ dataRoot });
 
   adbBridge.startStreaming(1500);
   setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, STUDIO_API_KEY);

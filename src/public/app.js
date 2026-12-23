@@ -375,12 +375,38 @@ class ScrcpyVideoRenderer {
     }
   }
 
-  pushPacket({ isConfig, isKeyFrame, pts, data }) {
-    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  pushPacket({ codec, isConfig, isKeyFrame, pts, data }) {
+    const bytes = data instanceof Uint8Array
+      ? data
+      : (ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data));
     if (bytes.length === 0) return;
 
     const dec = this._ensureDecoder();
     if (!dec) return;
+
+    if (codec === 'vp8' || codec === 'vp9') {
+      if (dec.state === 'unconfigured' || this.codecStr !== codec) {
+        this.codecStr = codec;
+        dec.configure({ codec: codec === 'vp9' ? 'vp09.00.10.08' : 'vp8', optimizeForLatency: true });
+      }
+      if (isConfig) return;
+      if (!isKeyFrame && dec.decodeQueueSize > 3) {
+        this.needsKeyframe = true;
+        return;
+      }
+      if (isKeyFrame) this.needsKeyframe = false;
+      else if (this.needsKeyframe) return;
+      try {
+        dec.decode(new EncodedVideoChunk({
+          type: isKeyFrame ? 'key' : 'delta',
+          timestamp: Number.isFinite(pts) ? pts : Math.round(performance.now() * 1000),
+          data: bytes
+        }));
+      } catch {
+        this.needsKeyframe = true;
+      }
+      return;
+    }
 
     if (isConfig) {
       this.configPacket = bytes;
@@ -407,7 +433,7 @@ class ScrcpyVideoRenderer {
 
     if (this.needsKeyframe && !isKeyFrame) return;
 
-    // Never let decode queue build lag; drop delta frames cleanly until next 1s IDR
+    // Never let decode queue build lag; drop delta frames cleanly until next IDR
     if (!isKeyFrame && dec.decodeQueueSize > 3) {
       this.needsKeyframe = true;
       return;

@@ -50,7 +50,7 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
     });
 
     adbBridge.on('h264_packet', (pkt) => {
-      const { serial, width, height, isConfig, isKeyFrame, pts, data } = pkt;
+      const { serial, codec, width, height, isConfig, isKeyFrame, pts, data } = pkt;
       for (const sock of io.sockets.sockets.values()) {
         const key = `${sock.id}:${serial}`;
         const buffered = sock.conn?.transport?.socket?._socket?.writableLength || 0;
@@ -65,7 +65,7 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
           awaitingKeyframe.delete(key);
         }
 
-        sock.emit('adb_h264', { serial, width, height, isConfig, isKeyFrame, pts, data });
+        sock.emit('adb_h264', { serial, codec, width, height, isConfig, isKeyFrame, pts, data });
       }
     });
 
@@ -96,6 +96,7 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       if (cache.configPacket) {
         socket.emit('adb_h264', {
           serial: dev.serial,
+          codec: cache.codec,
           width: cache.width,
           height: cache.height,
           isConfig: true,
@@ -107,6 +108,7 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       if (cache.keyframePacket) {
         socket.emit('adb_h264', {
           serial: dev.serial,
+          codec: cache.codec,
           width: cache.width,
           height: cache.height,
           isConfig: false,
