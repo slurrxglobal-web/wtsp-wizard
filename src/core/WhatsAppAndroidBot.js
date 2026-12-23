@@ -1,0 +1,403 @@
+import { AntiBanGuard } from './AntiBanGuard.js';
+import { TOUCH_ACTION } from './ScrcpyStream.js';
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      try { return String.fromCodePoint(parseInt(dec, 10)); } catch { return ''; }
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      try { return String.fromCodePoint(parseInt(hex, 16)); } catch { return ''; }
+    });
+}
+
+function getAttr(tag, name) {
+  const re = new RegExp(`\\b${name}="([^"]*)"`, 'i');
+  const m = tag.match(re);
+  return m ? decodeXmlEntities(m[1]) : '';
+}
+
+/**
+ * Parses `uiautomator dump` XML into structured UI node descriptors with center bounds.
+ */
+export function parseUiNodes(xml) {
+  const nodes = [];
+  const tagRegex = /<node\b[^>]*>/g;
+  let match;
+  while ((match = tagRegex.exec(String(xml || ''))) !== null) {
+    const tag = match[0];
+    const boundsStr = getAttr(tag, 'bounds');
+    const bMatch = boundsStr.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+    if (!bMatch) continue;
+
+    const x1 = parseInt(bMatch[1], 10);
+    const y1 = parseInt(bMatch[2], 10);
+    const x2 = parseInt(bMatch[3], 10);
+    const y2 = parseInt(bMatch[4], 10);
+    if (x2 <= x1 || y2 <= y1) continue;
+
+    nodes.push({
+      text: getAttr(tag, 'text'),
+      contentDesc: getAttr(tag, 'content-desc'),
+      resourceId: getAttr(tag, 'resource-id'),
+      className: getAttr(tag, 'class'),
+      clickable: getAttr(tag, 'clickable') === 'true',
+      bounds: {
+        x1,
+        y1,
+        x2,
+        y2,
+        cx: Math.round((x1 + x2) / 2),
+        cy: Math.round((y1 + y2) / 2)
+      }
+    });
+  }
+  return nodes;
+}
+
+const EMOJI_DESC_ALIASES = {
+  '👍': ['thumbs up', 'like', '👍'],
+  '❤️': ['red heart', 'heart', 'love', '❤️', '❤'],
+  '😂': ['tears of joy', 'laugh', 'lol', '😂'],
+  '😮': ['open mouth', 'surprised', 'wow', '😮'],
+  '😢': ['crying', 'sad', 'tear', '😢'],
+  '🙏': ['folded hands', 'pray', 'thank', '🙏']
+};
+
+const ACTION_MATCHERS = {
+  reply: { labels: ['reply'], ids: ['menuitem_reply', 'action_reply'] },
+  copy: { labels: ['copy'], ids: ['menuitem_copy', 'action_copy'] },
+  forward: { labels: ['forward'], ids: ['menuitem_forward', 'action_forward'] },
+  pin: { labels: ['pin', 'unpin'], ids: ['menuitem_pin', 'action_pin'] },
+  star: { labels: ['star', 'unstar'], ids: ['menuitem_star', 'action_star'] },
+  share: { labels: ['share'], ids: ['menuitem_share', 'action_share'] },
+  report: { labels: ['report'], ids: ['menuitem_report', 'action_report'] },
+  delete: { labels: ['delete'], ids: ['menuitem_delete', 'action_delete'] },
+  info: { labels: ['info', 'message info'], ids: ['menuitem_info', 'action_info'] }
+};
+
+/**
+ * Finds the best UI node matching a WhatsApp message action or reaction emoji.
+ */
+export function findMenuActionNode(nodes, action, emoji = '') {
+  if (!Array.isArray(nodes) || nodes.length === 0) return null;
+
+  if (action === 'react') {
+    const cleanEmoji = String(emoji || '👍').trim();
+    const baseEmoji = cleanEmoji.replace(/\uFE0F/g, '');
+    const aliases = EMOJI_DESC_ALIASES[cleanEmoji] || EMOJI_DESC_ALIASES[baseEmoji] || [cleanEmoji, baseEmoji];
+
+    return nodes.find(n => {
+      const text = n.text.trim();
+      const desc = n.contentDesc.toLowerCase();
+      if (text && (text === cleanEmoji || text.replace(/\uFE0F/g, '') === baseEmoji)) return true;
+      return aliases.some(a => desc.includes(a.replace(/\uFE0F/g, '').toLowerCase()));
+    }) || null;
+  }
+
+  const spec = ACTION_MATCHERS[action];
+  if (!spec) return null;
+
+  // 1. Exact text or content-desc match
+  const exact = nodes.find(n => {
+    const t = n.text.trim().toLowerCase();
+    const d = n.contentDesc.trim().toLowerCase();
+    return spec.labels.includes(t) || spec.labels.includes(d);
+  });
+  if (exact) return exact;
+
+  // 2. Resource-id or prefix match
+  return nodes.find(n => {
+    const rid = n.resourceId.toLowerCase();
+    const t = n.text.trim().toLowerCase();
+    const d = n.contentDesc.trim().toLowerCase();
+    if (spec.ids.some(id => rid.endsWith(id))) return true;
+    return spec.labels.some(lbl => t.startsWith(`${lbl} `) || d.startsWith(`${lbl} `));
+  }) || null;
+}
+
+export function findOverflowMenuNode(nodes) {
+  return nodes.find(n => {
+    const d = n.contentDesc.trim().toLowerCase();
+    return d === 'more options' || d.includes('more options') || d === 'overflow';
+  }) || null;
+}
+
+/**
+ * Picks the bottom-most message bubble inside an open WhatsApp chat (avoiding top bar & bottom input box).
+ */
+export function findLastMessageTarget(nodes, screenW = 1080, screenH = 1920) {
+  const minY = Math.round(screenH * 0.12);
+  let maxY = Math.round(screenH * 0.86);
+
+  const inputEntry = nodes.find(n =>
+    n.resourceId.includes(':id/entry') || n.resourceId.includes(':id/input_layout')
+  );
+  if (inputEntry && inputEntry.bounds.y1 > minY + 120) {
+    maxY = inputEntry.bounds.y1 - 12;
+  }
+
+  const candidates = nodes.filter(n => {
+    const b = n.bounds;
+    if (b.y1 < minY || b.y2 > maxY) return false;
+    if (b.x2 - b.x1 < 60 || b.y2 - b.y1 < 28) return false;
+    const rid = n.resourceId.toLowerCase();
+    return (
+      rid.includes('message_text') ||
+      rid.includes('conversation_text') ||
+      rid.includes('caption') ||
+      rid.includes('main_layout') ||
+      rid.includes(':id/image') ||
+      rid.includes(':id/video_frame') ||
+      rid.includes('bubble')
+    );
+  });
+
+  const pool = candidates.length > 0
+    ? candidates
+    : nodes.filter(n => {
+        const b = n.bounds;
+        const w = b.x2 - b.x1;
+        const h = b.y2 - b.y1;
+        return b.y1 >= minY && b.y2 <= maxY && w > screenW * 0.15 && w < screenW * 0.88 && h >= 42 && h <= screenH * 0.45 && n.text.trim().length > 0;
+      });
+
+  if (pool.length === 0) {
+    return {
+      x: Math.round(screenW * 0.45),
+      y: Math.round(Math.min(maxY - 60, screenH * 0.70)),
+      xPct: 45,
+      yPct: Math.min(80, Math.round((Math.min(maxY - 60, screenH * 0.70) / screenH) * 100))
+    };
+  }
+
+  pool.sort((a, b) => b.bounds.y2 - a.bounds.y2);
+  const chosen = pool[0].bounds;
+  return {
+    x: chosen.cx,
+    y: chosen.cy,
+    xPct: (chosen.cx / screenW) * 100,
+    yPct: (chosen.cy / screenH) * 100
+  };
+}
+
+export class WhatsAppAndroidBot {
+  constructor(adbBridge) {
+    this.adb = adbBridge;
+    this.cancelRequested = false;
+  }
+
+  abort() {
+    this.cancelRequested = true;
+  }
+
+  async _dumpNodes(serial) {
+    try {
+      const xmlBuf = await this.adb._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 3500);
+      return parseUiNodes(xmlBuf.toString('utf8'));
+    } catch {
+      return [];
+    }
+  }
+
+  async _tapNode(serial, node) {
+    if (!node) return false;
+    const dev = this.adb.devices.get(serial);
+    const w = dev?.resolution?.width || 1080;
+    const h = dev?.resolution?.height || 1920;
+    const xPct = (node.bounds.cx / w) * 100;
+    const yPct = (node.bounds.cy / h) * 100;
+    await this.adb.singleTap(serial, xPct, yPct);
+    return true;
+  }
+
+  async _longPress(serial, xPct, yPct, durationMs = 680) {
+    const stream = this.adb.scrcpyStreams.get(serial);
+    const dev = this.adb.devices.get(serial);
+    if (stream && stream.isControlConnected() && stream.width > 0 && stream.height > 0) {
+      const { x, y } = this.adb._pctToCoords(dev, xPct, yPct, stream.width, stream.height);
+      stream.sendTouch(TOUCH_ACTION.DOWN, x, y, -2n, 1.0);
+      await new Promise(r => setTimeout(r, durationMs));
+      stream.sendTouch(TOUCH_ACTION.UP, x, y, -2n, 0);
+      return true;
+    }
+    await this.adb.singleLongPress(serial, xPct, yPct, durationMs);
+    return true;
+  }
+
+  async _findAndTapAction(serial, action, emoji = '') {
+    let nodes = await this._dumpNodes(serial);
+    let node = findMenuActionNode(nodes, action, emoji);
+
+    if (!node && action !== 'react') {
+      const overflow = findOverflowMenuNode(nodes);
+      if (overflow) {
+        await this._tapNode(serial, overflow);
+        await new Promise(r => setTimeout(r, 420));
+        nodes = await this._dumpNodes(serial);
+        node = findMenuActionNode(nodes, action, emoji);
+      }
+    }
+
+    if (!node) return false;
+    await this._tapNode(serial, node);
+    return true;
+  }
+
+  async executeOnDevice(serial, opts) {
+    const {
+      action,
+      emoji = '👍',
+      targetMode = 'last', // 'last' | 'coords'
+      xPct = 45,
+      yPct = 70,
+      replyText = '',
+      forwardTarget = '',
+      deleteMode = 'me', // 'me' | 'everyone'
+      pinDuration = '7 days' // '24 hours' | '7 days' | '30 days'
+    } = opts;
+
+    const dev = this.adb.devices.get(serial);
+    if (!dev) throw new Error('Device not connected');
+
+    let pressXPct = xPct;
+    let pressYPct = yPct;
+
+    if (targetMode === 'last') {
+      const chatNodes = await this._dumpNodes(serial);
+      const w = dev.resolution?.width || 1080;
+      const h = dev.resolution?.height || 1920;
+      const lastTarget = findLastMessageTarget(chatNodes, w, h);
+      pressXPct = lastTarget.xPct;
+      pressYPct = lastTarget.yPct;
+    }
+
+    // 1. Long-press message to reveal WhatsApp emoji tray & toolbar
+    await this._longPress(serial, pressXPct, pressYPct, 680);
+    await new Promise(r => setTimeout(r, 420));
+
+    // 2. Tap requested menu action
+    const tapped = await this._findAndTapAction(serial, action, emoji);
+    if (!tapped) {
+      // Clear selection mode cleanly with Back if action wasn't found
+      await this.adb.singleKey(serial, 4);
+      throw new Error(`Could not locate "${action}" option on screen`);
+    }
+
+    // 3. Complete multi-step follow-ups
+    if (action === 'reply') {
+      const msg = AntiBanGuard.parseSpintax(replyText || 'Ok');
+      await new Promise(r => setTimeout(r, 350));
+      await this.adb.mirrorText(msg, [serial]);
+      await new Promise(r => setTimeout(r, 300));
+      await this.adb._tapWhatsAppSendButton(serial);
+    } else if (action === 'forward') {
+      if (forwardTarget && String(forwardTarget).trim()) {
+        await new Promise(r => setTimeout(r, 650));
+        let fwdNodes = await this._dumpNodes(serial);
+        const searchBtn = fwdNodes.find(n =>
+          n.contentDesc.toLowerCase().includes('search') ||
+          n.resourceId.includes('menuitem_search') ||
+          n.resourceId.includes('search_src_text')
+        );
+        if (searchBtn) {
+          await this._tapNode(serial, searchBtn);
+          await new Promise(r => setTimeout(r, 350));
+        }
+        await this.adb.mirrorText(String(forwardTarget).trim(), [serial]);
+        await new Promise(r => setTimeout(r, 700));
+
+        fwdNodes = await this._dumpNodes(serial);
+        const devH = dev.resolution?.height || 1920;
+        const contactRow = fwdNodes.find(n =>
+          n.bounds.y1 > Math.round(devH * 0.16) &&
+          n.bounds.y2 < Math.round(devH * 0.85) &&
+          (n.resourceId.includes('contactpicker_row_name') || n.resourceId.includes('row_container') || (n.text.trim().length > 0 && n.text.toLowerCase().includes(String(forwardTarget).trim().toLowerCase())))
+        );
+        if (contactRow) {
+          await this._tapNode(serial, contactRow);
+          await new Promise(r => setTimeout(r, 400));
+          await this.adb._tapWhatsAppSendButton(serial);
+        }
+      }
+    } else if (action === 'delete') {
+      await new Promise(r => setTimeout(r, 450));
+      const delNodes = await this._dumpNodes(serial);
+      const wantEveryone = deleteMode === 'everyone';
+      const btn = delNodes.find(n => {
+        const t = n.text.trim().toLowerCase();
+        return wantEveryone
+          ? t.includes('delete for everyone')
+          : (t.includes('delete for me') || t === 'delete');
+      });
+      if (btn) {
+        await this._tapNode(serial, btn);
+      }
+    } else if (action === 'pin') {
+      await new Promise(r => setTimeout(r, 450));
+      const pinNodes = await this._dumpNodes(serial);
+      const durKey = String(pinDuration || '7 days').toLowerCase();
+      const radio = pinNodes.find(n => n.text.toLowerCase().includes(durKey));
+      if (radio) {
+        await this._tapNode(serial, radio);
+        await new Promise(r => setTimeout(r, 250));
+      }
+      const confirmBtn = pinNodes.find(n => n.text.trim().toLowerCase() === 'pin');
+      if (confirmBtn) {
+        await this._tapNode(serial, confirmBtn);
+      }
+    } else if (action === 'report') {
+      await new Promise(r => setTimeout(r, 450));
+      const repNodes = await this._dumpNodes(serial);
+      const confirmBtn = repNodes.find(n => n.text.trim().toLowerCase() === 'report');
+      if (confirmBtn) {
+        await this._tapNode(serial, confirmBtn);
+      }
+    }
+
+    return { serial, action, status: 'done' };
+  }
+
+  async executeFleet(opts) {
+    const targets = this.adb._resolveTargets(opts.targetSerials);
+    if (targets.length === 0) {
+      return { success: false, message: 'No Android devices connected.', results: [] };
+    }
+
+    this.cancelRequested = false;
+    const minDelay = Number.isFinite(Number(opts.minDelay)) ? Math.max(200, Number(opts.minDelay)) : 600;
+    const maxDelay = Number.isFinite(Number(opts.maxDelay)) ? Math.max(minDelay, Number(opts.maxDelay)) : 1600;
+    const results = [];
+
+    this.adb.emit('action_started', {
+      type: `wa_${opts.action}`,
+      total: targets.length,
+      target: opts.action === 'react' ? `React ${opts.emoji || '👍'}` : opts.action
+    });
+
+    for (let i = 0; i < targets.length; i++) {
+      if (this.cancelRequested) break;
+      const serial = targets[i];
+      try {
+        const res = await this.executeOnDevice(serial, opts);
+        results.push(res);
+        this.adb.emit('action_progress', { current: i + 1, total: targets.length, sessionId: serial, status: 'done' });
+      } catch (err) {
+        results.push({ serial, action: opts.action, status: 'failed', error: err.message });
+        this.adb.emit('action_progress', { current: i + 1, total: targets.length, sessionId: serial, status: `failed: ${err.message}` });
+      }
+
+      if (i < targets.length - 1 && !this.cancelRequested) {
+        await AntiBanGuard.jitter(minDelay, maxDelay);
+      }
+    }
+
+    this.adb.emit('action_completed', { results, aborted: this.cancelRequested });
+    return { success: true, count: results.length, aborted: this.cancelRequested, results };
+  }
+}

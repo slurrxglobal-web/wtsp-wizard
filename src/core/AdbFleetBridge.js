@@ -6,6 +6,7 @@ import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { AntiBanGuard } from './AntiBanGuard.js';
 import { ScrcpyDeviceStream, TOUCH_ACTION } from './ScrcpyStream.js';
+import { WhatsAppAndroidBot } from './WhatsAppAndroidBot.js';
 import { resolveAdbBinary, resolveFfmpegBinary } from './BinaryResolver.js';
 
 const execFileAsync = promisify(execFile);
@@ -85,6 +86,7 @@ export class AdbFleetBridge extends EventEmitter {
     this.nextScrcpyPort = SCRCPY_BASE_PORT;
     this.hasScrcpy = !options.disableScrcpy && Boolean(ScrcpyDeviceStream.findServerBinary());
     this.streamConfig = { ...STREAM_PRESETS.smooth };
+    this.waBot = new WhatsAppAndroidBot(this);
 
     if (!options.skipInit) {
       this._checkFfmpeg();
@@ -930,6 +932,15 @@ export class AdbFleetBridge extends EventEmitter {
 
     const devices = await this.scanDevices(false, true);
     return devices;
+  }
+
+  async executeWhatsAppMessageAction(payload) {
+    return this.waBot.executeFleet(payload);
+  }
+
+  abortWhatsAppMessageAction() {
+    this.waBot.abort();
+    return { aborted: true };
   }
 
   async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500, autoSend = true, targetSerials = null }) {

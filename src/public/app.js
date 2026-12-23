@@ -96,6 +96,20 @@ const fireBroadcastBtn = document.getElementById('fireBroadcastBtn');
 const minJitterInput = document.getElementById('minJitter');
 const maxJitterInput = document.getElementById('maxJitter');
 
+const barReplyInputEl = document.getElementById('barReplyInput');
+const barReplyBtn = document.getElementById('barReplyBtn');
+const barForwardInputEl = document.getElementById('barForwardInput');
+const barForwardBtn = document.getElementById('barForwardBtn');
+const abortWaActionBtn = document.getElementById('abortWaActionBtn');
+
+const waMenuAnchorEl = document.getElementById('waMenuAnchor');
+const waContextMenuEl = document.getElementById('waContextMenu');
+const waCtxScopeTextEl = document.getElementById('waCtxScopeText');
+const waCtxModeToggleBtn = document.getElementById('waCtxModeToggleBtn');
+const waCtxInlineFormEl = document.getElementById('waCtxInlineForm');
+const waCtxInlineInputEl = document.getElementById('waCtxInlineInput');
+const waCtxInlineGoBtn = document.getElementById('waCtxInlineGoBtn');
+
 // Native Dialogs
 const masterStudioModalEl = document.getElementById('masterStudioModal');
 const closeMasterStudioBtn = document.getElementById('closeMasterStudioBtn');
@@ -635,7 +649,15 @@ function bindTouchViewport(viewportEl, getSerialFn, getMediaElFn, ringEl, isModa
     setSlaveCursorsState('is-holding', false);
   };
 
+  viewportEl.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+  });
+
   viewportEl.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) {
+      e.stopPropagation();
+      return;
+    }
     if (e.button !== 0) return;
     const serial = getSerialFn();
     if (!serial) return;
@@ -792,7 +814,22 @@ function bindTouchViewport(viewportEl, getSerialFn, getMediaElFn, ringEl, isModa
     }
   };
 
-  viewportEl.addEventListener('pointerup', (e) => finishPointer(e, false));
+  viewportEl.addEventListener('pointerup', (e) => {
+    if (e.button === 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      const serial = getSerialFn();
+      if (!serial) return;
+      const dev = adbDevices.get(serial);
+      const nativeW = dev?.resolution?.width || 1080;
+      const nativeH = dev?.resolution?.height || 1920;
+      const coords = calculateAccurateCoordinates(e, viewportEl, getMediaElFn(serial), nativeW, nativeH);
+      const targets = (serial === masterAdbSerial) ? getMirrorTargets() : [serial];
+      openWaContextMenu(e, { serial, targets, xPct: coords.xPct, yPct: coords.yPct });
+      return;
+    }
+    finishPointer(e, false);
+  });
   viewportEl.addEventListener('pointercancel', (e) => finishPointer(e, true));
   viewportEl.addEventListener('mouseleave', () => {
     if (!pointerState) clearPressVisuals();
@@ -1475,6 +1512,186 @@ if (fireBroadcastBtn) {
     logFeed(`Dispatching to ${target || 'active chats'} from ${targets.length} phone(s)...`);
 
     socket.emit('adb_broadcast', { target, message, minDelay, maxDelay, autoSend: true, targetSerials: targets });
+  });
+}
+
+// ── 9b. WhatsApp Long-Press Message Actions & Right-Click Context Menu ───────
+let waCtxState = { serial: null, targets: [], xPct: 45, yPct: 70, targetMode: 'coords', inlineAction: null };
+
+document.querySelectorAll('.console-tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const tab = btn.getAttribute('data-tab');
+    document.querySelectorAll('.console-tab-btn').forEach(b => b.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    const bPanel = document.getElementById('tab-broadcast');
+    const mPanel = document.getElementById('tab-msg-actions');
+    if (bPanel) bPanel.style.display = tab === 'broadcast' ? 'block' : 'none';
+    if (mPanel) mPanel.style.display = tab === 'msg-actions' ? 'block' : 'none';
+  });
+});
+
+function dispatchWaMessageAction(opts) {
+  const targets = opts.targetSerials?.length ? opts.targetSerials : getBatchActionTargets();
+  if (targets.length === 0) {
+    alert('No USB phones connected.');
+    return;
+  }
+  const minDelay = minJitterInput ? Math.max(250, parseFloat(minJitterInput.value) * 600) : 600;
+  const maxDelay = maxJitterInput ? Math.max(minDelay, parseFloat(maxJitterInput.value) * 1000) : 1600;
+
+  socket.emit('adb_wa_msg_action', {
+    ...opts,
+    targetSerials: targets,
+    minDelay,
+    maxDelay
+  });
+  logFeed(`Running WhatsApp [${opts.action}${opts.emoji ? ' ' + opts.emoji : ''}] on ${targets.length} phone(s) (${opts.targetMode || 'last'})...`);
+}
+
+function closeWaContextMenu() {
+  if (!waContextMenuEl) return;
+  try {
+    if (typeof waContextMenuEl.hidePopover === 'function') waContextMenuEl.hidePopover();
+    else waContextMenuEl.classList.remove(':popover-open');
+  } catch {}
+}
+
+function openWaContextMenu(event, { serial, targets, xPct, yPct }) {
+  if (!waContextMenuEl || !waMenuAnchorEl) return;
+  waCtxState = { serial, targets, xPct, yPct, targetMode: 'coords', inlineAction: null };
+
+  if (waCtxScopeTextEl) {
+    waCtxScopeTextEl.textContent = serial === masterAdbSerial
+      ? `Mirror (${targets.length} phone${targets.length === 1 ? '' : 's'})`
+      : `Single: ${serial}`;
+  }
+  if (waCtxModeToggleBtn) waCtxModeToggleBtn.textContent = 'Mode: Spot';
+  if (waCtxInlineFormEl) waCtxInlineFormEl.style.display = 'none';
+  if (waCtxInlineInputEl) waCtxInlineInputEl.value = '';
+
+  const x = event.clientX;
+  const y = event.clientY;
+  if (CSS.supports('anchor-name: --a')) {
+    waMenuAnchorEl.style.left = `${x}px`;
+    waMenuAnchorEl.style.top = `${y}px`;
+  } else {
+    waContextMenuEl.style.left = `${Math.min(x, window.innerWidth - 245)}px`;
+    waContextMenuEl.style.top = `${Math.min(y, window.innerHeight - 360)}px`;
+  }
+
+  try {
+    waContextMenuEl.showPopover({ source: waMenuAnchorEl });
+  } catch {
+    waContextMenuEl.classList.add(':popover-open');
+  }
+}
+
+if (waCtxModeToggleBtn) {
+  waCtxModeToggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    waCtxState.targetMode = waCtxState.targetMode === 'coords' ? 'last' : 'coords';
+    waCtxModeToggleBtn.textContent = waCtxState.targetMode === 'coords' ? 'Mode: Spot' : 'Mode: Last Msg';
+  });
+}
+
+document.querySelectorAll('.ctx-wa-act').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const action = btn.getAttribute('data-action');
+    const emoji = btn.getAttribute('data-emoji') || '👍';
+    const deleteMode = btn.getAttribute('data-del') || 'me';
+    const pinDuration = btn.getAttribute('data-pin') || '7 days';
+    closeWaContextMenu();
+    dispatchWaMessageAction({
+      action,
+      emoji,
+      deleteMode,
+      pinDuration,
+      targetMode: waCtxState.targetMode,
+      xPct: waCtxState.xPct,
+      yPct: waCtxState.yPct,
+      targetSerials: waCtxState.targets
+    });
+  });
+});
+
+document.querySelectorAll('[data-inline]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const kind = btn.getAttribute('data-inline');
+    waCtxState.inlineAction = kind;
+    if (waCtxInlineFormEl && waCtxInlineInputEl) {
+      waCtxInlineFormEl.style.display = 'flex';
+      waCtxInlineInputEl.placeholder = kind === 'reply' ? 'Type reply ({Yes|Ok})...' : 'Contact or group name...';
+      waCtxInlineInputEl.value = '';
+      waCtxInlineInputEl.focus();
+    }
+  });
+});
+
+function submitCtxInlineForm() {
+  if (!waCtxState.inlineAction || !waCtxInlineInputEl) return;
+  const val = waCtxInlineInputEl.value.trim();
+  if (waCtxState.inlineAction === 'reply' && !val) {
+    waCtxInlineInputEl.focus();
+    return;
+  }
+  const kind = waCtxState.inlineAction;
+  closeWaContextMenu();
+  dispatchWaMessageAction({
+    action: kind,
+    replyText: kind === 'reply' ? val : '',
+    forwardTarget: kind === 'forward' ? val : '',
+    targetMode: waCtxState.targetMode,
+    xPct: waCtxState.xPct,
+    yPct: waCtxState.yPct,
+    targetSerials: waCtxState.targets
+  });
+}
+
+if (waCtxInlineGoBtn) waCtxInlineGoBtn.addEventListener('click', submitCtxInlineForm);
+if (waCtxInlineInputEl) {
+  waCtxInlineInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitCtxInlineForm(); }
+  });
+}
+
+// Quick Message Actions Tab Buttons (Auto Last Message mode)
+document.querySelectorAll('.bar-wa-act').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const action = btn.getAttribute('data-action');
+    const emoji = btn.getAttribute('data-emoji') || '👍';
+    const deleteMode = btn.getAttribute('data-del') || 'me';
+    const pinDuration = btn.getAttribute('data-pin') || '7 days';
+    dispatchWaMessageAction({
+      action,
+      emoji,
+      deleteMode,
+      pinDuration,
+      targetMode: 'last',
+      targetSerials: getBatchActionTargets()
+    });
+  });
+});
+
+if (barReplyBtn) {
+  barReplyBtn.addEventListener('click', () => {
+    const replyText = barReplyInputEl?.value.trim() || '';
+    if (!replyText) return alert('Enter a reply message first.');
+    dispatchWaMessageAction({ action: 'reply', replyText, targetMode: 'last', targetSerials: getBatchActionTargets() });
+  });
+}
+
+if (barForwardBtn) {
+  barForwardBtn.addEventListener('click', () => {
+    const forwardTarget = barForwardInputEl?.value.trim() || '';
+    dispatchWaMessageAction({ action: 'forward', forwardTarget, targetMode: 'last', targetSerials: getBatchActionTargets() });
+  });
+}
+
+if (abortWaActionBtn) {
+  abortWaActionBtn.addEventListener('click', () => {
+    socket.emit('adb_wa_msg_abort');
+    logFeed('Stopping running WhatsApp action...');
   });
 }
 

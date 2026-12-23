@@ -268,6 +268,19 @@ app.post('/api/adb/broadcast', async (req, res) => {
   }
 });
 
+app.post('/api/adb/wa-msg-action', async (req, res) => {
+  try {
+    const result = await adbBridge.executeWhatsAppMessageAction(req.body);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/adb/wa-msg-abort', (_req, res) => {
+  res.json(adbBridge.abortWhatsAppMessageAction());
+});
+
 // Set master device
 app.post('/api/adb/master', (req, res) => {
   const { serial } = req.body;

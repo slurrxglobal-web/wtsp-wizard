@@ -358,6 +358,19 @@ export function setupSocketHandlers(io, sessionManager, actionDispatcher, adbBri
       }
     });
 
+    socket.on('adb_wa_msg_action', async (payload) => {
+      if (!adbBridge) return;
+      try {
+        await adbBridge.executeWhatsAppMessageAction(payload);
+      } catch (err) {
+        socket.emit('operation_error', { message: `Message Action: ${err.message}` });
+      }
+    });
+
+    socket.on('adb_wa_msg_abort', () => {
+      if (adbBridge) adbBridge.abortWhatsAppMessageAction();
+    });
+
     // ── Baileys session events ──────────────────────────────────────────────
     socket.on('create_session', async ({ id, label }) => {
       try {

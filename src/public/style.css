@@ -70,7 +70,11 @@ html, body {
   gap: 8px;
 }
 
-.app-mark { color: var(--accent); }
+.app-brand-img {
+  border-radius: 4px;
+  display: block;
+  object-fit: cover;
+}
 
 .app-name {
   font-size: 12.5px;
@@ -1144,6 +1148,201 @@ dialog.native-dialog::backdrop {
 }
 
 .license-lock-card h2 { font-size: 16px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; }
+
+/* Tabbed Console & Message Actions Bar */
+.console-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 16px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #101115;
+}
+
+.console-tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px 6px;
+  cursor: pointer;
+}
+
+.console-tab-btn:hover { color: var(--text-primary); }
+.console-tab-btn.is-active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+
+.tab-tip-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+}
+
+.msg-actions-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.msg-bar-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.msg-bar-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.flex-reply { flex: 1; min-width: 190px; }
+.flex-forward { flex: 1; min-width: 190px; }
+.flex-reply .input-sm,
+.flex-forward .input-sm { flex: 1; }
+
+.emoji-bar-row,
+.wa-ctx-emojis {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.emoji-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  width: 28px;
+  height: 26px;
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.emoji-btn:hover {
+  border-color: var(--accent);
+  transform: scale(1.1);
+}
+
+.btn-danger-subtle {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #fca5a5;
+}
+
+.btn-danger-subtle:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.24);
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+/* Native Popover Context Menu (Modern Web Guidance) */
+.menu-anchor {
+  position: fixed;
+  inline-size: 0;
+  block-size: 0;
+  pointer-events: none;
+}
+
+.wa-context-popover {
+  margin: 0;
+  inset: auto;
+  position-area: block-end span-inline-end;
+  position-try: flip-inline, flip-block, flip-start;
+  width: 230px;
+  background: #17191f;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  padding: 6px;
+  color: var(--text-primary);
+  z-index: 500;
+}
+
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) { display: none; }
+}
+
+.wa-ctx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 6px;
+}
+
+.wa-ctx-scope {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.wa-ctx-mode-btn {
+  background: var(--accent-subtle);
+  border: 1px solid rgba(37, 99, 235, 0.4);
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.wa-ctx-emojis {
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 5px;
+}
+
+.wa-ctx-inline-form {
+  display: flex;
+  gap: 4px;
+  padding: 4px 2px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 4px;
+}
+
+.wa-ctx-inline-form .input-sm { flex: 1; min-width: 0; }
+
+.wa-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.wa-ctx-item {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.wa-ctx-item:hover { background: var(--bg-elevated); }
+.wa-ctx-item.is-danger { color: #fca5a5; }
+.wa-ctx-item.is-danger:hover { background: rgba(220, 38, 38, 0.16); color: #ffffff; }
+
+.wa-ctx-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 2px;
+}
 .license-lock-card p { font-size: 12.5px; color: var(--text-secondary); margin-bottom: 18px; line-height: 1.5; }
 
 .lock-device-row {

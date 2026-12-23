@@ -15,6 +15,13 @@ import {
   TOUCH_ACTION,
   KEY_ACTION
 } from '../src/core/ScrcpyStream.js';
+import {
+  WhatsAppAndroidBot,
+  parseUiNodes,
+  findMenuActionNode,
+  findOverflowMenuNode,
+  findLastMessageTarget
+} from '../src/core/WhatsAppAndroidBot.js';
 import { SessionManager } from '../src/core/SessionManager.js';
 
 test('AntiBanGuard.sanitizeTarget rejects invalid inputs and formats valid ones', () => {
@@ -305,5 +312,60 @@ test('AdbFleetBridge diagnostics, presets, and real-time scrcpy touch routing wo
 
   const cfg = await bridge.setStreamConfig({ preset: 'farm20' });
   assert.equal(cfg.slaveMaxSize, STREAM_PRESETS.farm20.slaveMaxSize);
+  bridge.destroy();
+});
+
+test('WhatsAppAndroidBot parses UI XML, locates last message, overflow menu, reactions, and executes fleet actions', async () => {
+  const chatXml = `
+    <hierarchy>
+      <node text="Contact" content-desc="" resource-id="com.whatsapp:id/conversation_contact_name" bounds="[140,80][500,140]" />
+      <node text="Old msg" content-desc="" resource-id="com.whatsapp:id/message_text" bounds="[80,400][600,520]" />
+      <node text="Latest incoming msg" content-desc="" resource-id="com.whatsapp:id/message_text" bounds="[80,1400][780,1560]" />
+      <node text="" content-desc="" resource-id="com.whatsapp:id/entry" bounds="[120,1740][900,1850]" />
+    </hierarchy>
+  `;
+  const chatNodes = parseUiNodes(chatXml);
+  const lastMsg = findLastMessageTarget(chatNodes, 1080, 1920);
+  assert.equal(lastMsg.x, 430);
+  assert.equal(lastMsg.y, 1480);
+
+  const actionXml = `
+    <hierarchy>
+      <node text="👍" content-desc="Thumbs Up" resource-id="com.whatsapp:id/reaction" bounds="[100,1200][180,1280]" />
+      <node text="❤️" content-desc="Red Heart" resource-id="com.whatsapp:id/reaction" bounds="[200,1200][280,1280]" />
+      <node text="" content-desc="Reply" resource-id="com.whatsapp:id/menuitem_reply" bounds="[600,80][700,160]" />
+      <node text="" content-desc="More options" resource-id="com.whatsapp:id/overflow" bounds="[980,80][1060,160]" />
+    </hierarchy>
+  `;
+  const actionNodes = parseUiNodes(actionXml);
+  assert.equal(findMenuActionNode(actionNodes, 'react', '❤️').bounds.cx, 240);
+  assert.equal(findMenuActionNode(actionNodes, 'reply').bounds.cx, 650);
+  assert.equal(findOverflowMenuNode(actionNodes).bounds.cx, 1020);
+
+  // Mock fleet run for Overflow -> Pin (7 days) -> Confirm Pin
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('P1', { serial: 'P1', resolution: { width: 1080, height: 1920 }, status: 'online' });
+  const ops = [];
+  let dumpStage = 0;
+
+  bridge.singleLongPress = async (s, x, y) => { ops.push({ op: 'longPress', s, x: Math.round(x), y: Math.round(y) }); };
+  bridge.singleTap = async (s, x, y) => { ops.push({ op: 'tap', s, x: Math.round(x), y: Math.round(y) }); };
+  bridge._runAdbArgs = async (args) => {
+    if (args.includes('uiautomator')) {
+      dumpStage++;
+      if (dumpStage === 1) return Buffer.from(chatXml);
+      if (dumpStage === 2) return Buffer.from(actionXml);
+      if (dumpStage === 3) return Buffer.from('<hierarchy><node text="Pin" content-desc="" bounds="[700,400][1000,480]" /></hierarchy>');
+      return Buffer.from('<hierarchy><node text="7 days" content-desc="" bounds="[200,900][600,980]" /><node text="Pin" content-desc="" bounds="[750,1200][950,1280]" /></hierarchy>');
+    }
+    return Buffer.from('OK');
+  };
+
+  const bot = new WhatsAppAndroidBot(bridge);
+  const res = await bot.executeFleet({ action: 'pin', pinDuration: '7 days', targetMode: 'last', targetSerials: ['P1'], minDelay: 200, maxDelay: 200 });
+  assert.equal(res.success, true);
+  assert.equal(res.results[0].status, 'done');
+  assert.equal(ops[0].op, 'longPress');
+  assert.ok(ops.filter(o => o.op === 'tap').length >= 4); // overflow + pin + 7 days + confirm pin
   bridge.destroy();
 });

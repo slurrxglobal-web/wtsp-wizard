@@ -11,12 +11,9 @@
   <!-- Native Desktop Titlebar -->
   <div class="desktop-titlebar" id="desktopTitlebar">
     <div class="titlebar-left">
-      <svg class="app-mark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <rect x="6" y="2" width="12" height="20" rx="2.5"></rect>
-        <line x1="10" y1="18" x2="14" y2="18"></line>
-      </svg>
+      <img src="brand-icon.png" class="app-brand-img" alt="" width="18" height="18">
       <span class="app-name">Wtsp Wizard</span>
-      <span id="appVersionTag" class="version-tag">v2.0.2</span>
+      <span id="appVersionTag" class="version-tag">v2.1.0</span>
       <span class="titlebar-sep"></span>
       <span class="telemetry-pill"><strong id="activeUnitsCount">0</strong> / <span id="totalUnitsCount">0</span> online</span>
       <span id="networkStatusBadge" class="conn-pill is-online">Ready</span>
@@ -121,9 +118,15 @@
     </div>
   </header>
 
-  <!-- Targeted Message Strip -->
+  <!-- Tabbed Automation Strip (Broadcast + WhatsApp Message Actions) -->
   <section id="commandConsole" class="command-console">
-    <div class="console-body">
+    <div class="console-tabs">
+      <button type="button" class="console-tab-btn is-active" data-tab="broadcast">Broadcast</button>
+      <button type="button" class="console-tab-btn" data-tab="msg-actions">Message Actions (Long-Press)</button>
+      <span class="tab-tip-hint">Tip: Right-click any phone screen for WhatsApp Web-style popup menu</span>
+    </div>
+
+    <div id="tab-broadcast" class="console-body">
       <div class="form-grid">
         <div class="form-field flex-1">
           <label for="targetRecipient">Target Number</label>
@@ -149,6 +152,43 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
             <span>Send to Selected</span>
           </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-msg-actions" class="console-body" style="display: none;">
+      <div class="msg-actions-bar">
+        <div class="msg-bar-group">
+          <span class="msg-bar-label">React (Last Msg)</span>
+          <div class="emoji-bar-row">
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="👍" title="Thumbs Up">👍</button>
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="❤️" title="Heart">❤️</button>
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="😂" title="Laugh">😂</button>
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="😮" title="Wow">😮</button>
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="😢" title="Sad">😢</button>
+            <button type="button" class="emoji-btn bar-wa-act" data-action="react" data-emoji="🙏" title="Thanks">🙏</button>
+          </div>
+        </div>
+
+        <div class="msg-bar-group flex-reply">
+          <input type="text" id="barReplyInput" class="input-base input-sm" placeholder="Reply text {Yes|Sure}...">
+          <button type="button" id="barReplyBtn" class="btn btn-primary btn-sm">Reply</button>
+        </div>
+
+        <div class="msg-bar-group flex-forward">
+          <input type="text" id="barForwardInput" class="input-base input-sm" placeholder="Forward to contact/group...">
+          <button type="button" id="barForwardBtn" class="btn btn-secondary btn-sm">Forward</button>
+        </div>
+
+        <div class="msg-bar-group">
+          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="star">Star</button>
+          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="copy">Copy</button>
+          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="pin" data-pin="7 days">Pin (7d)</button>
+          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="share">Share</button>
+          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="report">Report</button>
+          <button type="button" class="btn btn-danger-subtle btn-sm bar-wa-act" data-action="delete" data-del="me">Delete (Me)</button>
+          <button type="button" class="btn btn-danger-subtle btn-sm bar-wa-act" data-action="delete" data-del="everyone">Delete (All)</button>
+          <button type="button" id="abortWaActionBtn" class="btn btn-secondary btn-sm" title="Stop running batch">Stop</button>
         </div>
       </div>
     </div>
@@ -336,6 +376,43 @@
       <div class="lock-actions">
         <button type="button" id="retryLicenseBtn" class="btn btn-primary">Retry Verification</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Cursor-Anchored WhatsApp Message Context Menu (Native Popover) -->
+  <span id="waMenuAnchor" class="menu-anchor" aria-hidden="true"></span>
+  <div id="waContextMenu" popover class="wa-context-popover" role="menu" aria-label="WhatsApp Message Actions">
+    <div class="wa-ctx-head">
+      <span id="waCtxScopeText" class="wa-ctx-scope">Selected Phones</span>
+      <button type="button" id="waCtxModeToggleBtn" class="wa-ctx-mode-btn" title="Switch between exact right-click spot and auto last message">Mode: Spot</button>
+    </div>
+
+    <div class="wa-ctx-emojis">
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="👍">👍</button>
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="❤️">❤️</button>
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="😂">😂</button>
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="😮">😮</button>
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="😢">😢</button>
+      <button type="button" class="emoji-btn ctx-wa-act" data-action="react" data-emoji="🙏">🙏</button>
+    </div>
+
+    <div id="waCtxInlineForm" class="wa-ctx-inline-form" style="display: none;">
+      <input type="text" id="waCtxInlineInput" class="input-base input-sm" placeholder="Enter text...">
+      <button type="button" id="waCtxInlineGoBtn" class="btn btn-primary btn-xs">Go</button>
+    </div>
+
+    <div class="wa-ctx-list">
+      <button type="button" class="wa-ctx-item" data-inline="reply" role="menuitem">Reply...</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="copy" role="menuitem">Copy</button>
+      <button type="button" class="wa-ctx-item" data-inline="forward" role="menuitem">Forward...</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="pin" data-pin="24 hours" role="menuitem">Pin (24h)</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="pin" data-pin="7 days" role="menuitem">Pin (7d)</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="star" role="menuitem">Star</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="share" role="menuitem">Share</button>
+      <div class="wa-ctx-sep"></div>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="report" role="menuitem">Report</button>
+      <button type="button" class="wa-ctx-item is-danger ctx-wa-act" data-action="delete" data-del="me" role="menuitem">Delete for Me</button>
+      <button type="button" class="wa-ctx-item is-danger ctx-wa-act" data-action="delete" data-del="everyone" role="menuitem">Delete for Everyone</button>
     </div>
   </div>
 
