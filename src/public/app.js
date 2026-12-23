@@ -1,23 +1,25 @@
-// Wtsp Wizard — Desktop USB Phone Farm Controller
+// Wtsp Wizard v2.0 — Native H.264 GPU WebCodecs & Scrcpy Binary Control Client
 const socket = (typeof window.io === 'function')
-  ? window.io()
+  ? window.io({ transports: ['websocket'] })
   : { on: () => {}, emit: () => {} };
 
 // ── State ────────────────────────────────────────────────────────────────────
-let adbDevices           = new Map(); // serial -> { serial, model, resolution, connectionType, status, isMaster }
-let adbDisplayOrder      = JSON.parse(localStorage.getItem('wtsp_adb_order') || '[]');
-let masterAdbSerial      = null;
-let isMasterModalOpen    = false;
+let adbDevices = new Map(); // serial -> device metadata
+let selectedSerials = new Set(); // checked serials for mirrored control
+let userTouchedSelection = false;
+let activeFilter = 'all'; // 'all' | 'usb' | 'tcp'
+let adbDisplayOrder = JSON.parse(localStorage.getItem('wtsp_adb_order') || '[]');
+let masterAdbSerial = null;
 let isFollowMouseEnabled = true;
-let draggedId            = null;
+let isPhysicalScreenOff = false;
+let draggedId = null;
 
-let lastAdbScreenshots   = new Map(); // serial -> dataUrl
-let lastAdbBinaryFrames  = new Map(); // serial -> ArrayBuffer
-const canvasDrawState    = new Map(); // canvasId -> { drawing: boolean, pendingBuf: ArrayBuffer|null }
+const lastAdbScreenshots = new Map(); // serial -> dataUrl (snapshot fallback)
+const videoRenderers = new Map(); // serial -> ScrcpyVideoRenderer
 
 let mouseRafPending = false;
-let targetCursorX   = 0;
-let targetCursorY   = 0;
+let targetCursorX = 0;
+let targetCursorY = 0;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -28,67 +30,102 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// ── DOM Elements ────────────────────────────────────────────────────────────
-const totalUnitsCountEl    = document.getElementById('totalUnitsCount');
-const activeUnitsCountEl   = document.getElementById('activeUnitsCount');
-const activeFilterCountEl  = document.getElementById('activeFilterCount');
-const fleetStatusTextEl    = document.getElementById('fleetStatusText');
-const phoneFarmGridEl      = document.getElementById('phoneFarmGrid');
-const feedStreamEl         = document.getElementById('feedStream');
+// ── DOM Elements ─────────────────────────────────────────────────────────────
+const totalUnitsCountEl = document.getElementById('totalUnitsCount');
+const activeUnitsCountEl = document.getElementById('activeUnitsCount');
+const activeFilterCountEl = document.getElementById('activeFilterCount');
+const selectedCountBadgeEl = document.getElementById('selectedCountBadge');
+const fleetStatusTextEl = document.getElementById('fleetStatusText');
+const phoneFarmGridEl = document.getElementById('phoneFarmGrid');
+const feedStreamEl = document.getElementById('feedStream');
 const networkStatusBadgeEl = document.getElementById('networkStatusBadge');
 
-const appVersionTagEl      = document.getElementById('appVersionTag');
-const deviceIdBadgeEl      = document.getElementById('deviceIdBadge');
-const deviceIdTextEl       = document.getElementById('deviceIdText');
+const appVersionTagEl = document.getElementById('appVersionTag');
+const deviceIdBadgeEl = document.getElementById('deviceIdBadge');
+const deviceIdTextEl = document.getElementById('deviceIdText');
 const licenseLockOverlayEl = document.getElementById('licenseLockOverlay');
 const licenseLockMessageEl = document.getElementById('licenseLockMessage');
-const lockDeviceIdCodeEl   = document.getElementById('lockDeviceIdCode');
-const retryLicenseBtn      = document.getElementById('retryLicenseBtn');
-const windowControlsEl     = document.getElementById('windowControls');
-const winMinBtn            = document.getElementById('winMinBtn');
-const winMaxBtn            = document.getElementById('winMaxBtn');
-const winCloseBtn          = document.getElementById('winCloseBtn');
-const checkUpdatesBtn      = document.getElementById('checkUpdatesBtn');
-const updateBtnLabelEl     = document.getElementById('updateBtnLabel');
-const updateBannerEl       = document.getElementById('updateBanner');
-const updateBannerTextEl   = document.getElementById('updateBannerText');
-const downloadUpdateBtn    = document.getElementById('downloadUpdateBtn');
-const installUpdateBtn     = document.getElementById('installUpdateBtn');
-const dismissUpdateBtn     = document.getElementById('dismissUpdateBtn');
+const lockDeviceIdCodeEl = document.getElementById('lockDeviceIdCode');
+const retryLicenseBtn = document.getElementById('retryLicenseBtn');
+const windowControlsEl = document.getElementById('windowControls');
+const winMinBtn = document.getElementById('winMinBtn');
+const winMaxBtn = document.getElementById('winMaxBtn');
+const winCloseBtn = document.getElementById('winCloseBtn');
+const checkUpdatesBtn = document.getElementById('checkUpdatesBtn');
+const updateBtnLabelEl = document.getElementById('updateBtnLabel');
+const updateBannerEl = document.getElementById('updateBanner');
+const updateBannerTextEl = document.getElementById('updateBannerText');
+const downloadUpdateBtn = document.getElementById('downloadUpdateBtn');
+const installUpdateBtn = document.getElementById('installUpdateBtn');
+const dismissUpdateBtn = document.getElementById('dismissUpdateBtn');
+const diagBannerEl = document.getElementById('diagBanner');
+const diagBannerTextEl = document.getElementById('diagBannerText');
+const dismissDiagBtn = document.getElementById('dismissDiagBtn');
 
-const scanAdbBtn           = document.getElementById('scanAdbBtn');
-const refreshFleetBtn      = document.getElementById('refreshFleetBtn');
-const wakeAdbBtn           = document.getElementById('wakeAdbBtn');
-const homeAdbBtn           = document.getElementById('homeAdbBtn');
-const launchWaBtn          = document.getElementById('launchWaBtn');
-const openMasterStudioBtn  = document.getElementById('openMasterStudioBtn');
+const scanAdbBtn = document.getElementById('scanAdbBtn');
+const refreshFleetBtn = document.getElementById('refreshFleetBtn');
+const wakeAdbBtn = document.getElementById('wakeAdbBtn');
+const screenPowerBtn = document.getElementById('screenPowerBtn');
+const screenPowerLabelEl = document.getElementById('screenPowerLabel');
+const homeAdbBtn = document.getElementById('homeAdbBtn');
+const launchWaBtn = document.getElementById('launchWaBtn');
+const installApkBtn = document.getElementById('installApkBtn');
+const pushFileBtn = document.getElementById('pushFileBtn');
+const openSettingsBtn = document.getElementById('openSettingsBtn');
+const faultCheckBtn = document.getElementById('faultCheckBtn');
+const openMasterStudioBtn = document.getElementById('openMasterStudioBtn');
 const toggleFollowMouseBtn = document.getElementById('toggleFollowMouseBtn');
-const modalFollowMouseBtn  = document.getElementById('modalFollowMouseBtn');
-const modalRefreshBtn      = document.getElementById('modalRefreshBtn');
+const modalFollowMouseBtn = document.getElementById('modalFollowMouseBtn');
+const modalRefreshBtn = document.getElementById('modalRefreshBtn');
+const modalRotateBtn = document.getElementById('modalRotateBtn');
 
-const quickTypeInputEl     = document.getElementById('quickTypeInput');
-const quickTypeSendBtn     = document.getElementById('quickTypeSendBtn');
-const quickTypeEnterBtn    = document.getElementById('quickTypeEnterBtn');
-const modalQuickInputEl    = document.getElementById('modalQuickInput');
-const modalQuickSendBtn    = document.getElementById('modalQuickSendBtn');
-const modalQuickEnterBtn   = document.getElementById('modalQuickEnterBtn');
+const selectAllBtn = document.getElementById('selectAllBtn');
+const deselectAllBtn = document.getElementById('deselectAllBtn');
+const cardSizeSliderEl = document.getElementById('cardSizeSlider');
 
-const targetRecipientInput  = document.getElementById('targetRecipient');
+const quickTypeInputEl = document.getElementById('quickTypeInput');
+const quickTypeSendBtn = document.getElementById('quickTypeSendBtn');
+const quickTypeEnterBtn = document.getElementById('quickTypeEnterBtn');
+const modalQuickInputEl = document.getElementById('modalQuickInput');
+const modalQuickSendBtn = document.getElementById('modalQuickSendBtn');
+const modalQuickEnterBtn = document.getElementById('modalQuickEnterBtn');
+
+const targetRecipientInput = document.getElementById('targetRecipient');
 const broadcastMessageInput = document.getElementById('broadcastMessage');
-const fireBroadcastBtn      = document.getElementById('fireBroadcastBtn');
-const minJitterInput        = document.getElementById('minJitter');
-const maxJitterInput        = document.getElementById('maxJitter');
+const fireBroadcastBtn = document.getElementById('fireBroadcastBtn');
+const minJitterInput = document.getElementById('minJitter');
+const maxJitterInput = document.getElementById('maxJitter');
 
-const masterStudioModalEl       = document.getElementById('masterStudioModal');
-const closeMasterStudioBtn      = document.getElementById('closeMasterStudioBtn');
-const masterFocusTitleEl        = document.getElementById('masterFocusTitle');
-const masterStudioViewportEl    = document.getElementById('masterStudioViewport');
-const masterStudioCanvasEl      = document.getElementById('masterStudioCanvas');
-const masterStudioScreenEl      = document.getElementById('masterStudioScreen');
+// Native Dialogs
+const masterStudioModalEl = document.getElementById('masterStudioModal');
+const closeMasterStudioBtn = document.getElementById('closeMasterStudioBtn');
+const masterFocusTitleEl = document.getElementById('masterFocusTitle');
+const masterStudioViewportEl = document.getElementById('masterStudioViewport');
+const masterStudioCanvasEl = document.getElementById('masterStudioCanvas');
+const masterStudioScreenEl = document.getElementById('masterStudioScreen');
 const masterStudioPlaceholderEl = document.getElementById('masterStudioPlaceholder');
-const masterTouchRingEl         = document.getElementById('masterTouchRing');
+const masterTouchRingEl = document.getElementById('masterTouchRing');
 
-// ── 0. Desktop IPC (Window Controls, License Guard & Auto-Updater) ────────
+const mirrorSettingsDialogEl = document.getElementById('mirrorSettingsDialog');
+const closeSettingsDialogBtn = document.getElementById('closeSettingsDialogBtn');
+const masterResSliderEl = document.getElementById('masterResSlider');
+const masterFpsSliderEl = document.getElementById('masterFpsSlider');
+const slaveResSliderEl = document.getElementById('slaveResSlider');
+const slaveFpsSliderEl = document.getElementById('slaveFpsSlider');
+const masterResValEl = document.getElementById('masterResVal');
+const masterFpsValEl = document.getElementById('masterFpsVal');
+const slaveResValEl = document.getElementById('slaveResVal');
+const slaveFpsValEl = document.getElementById('slaveFpsVal');
+const wifiIpInputEl = document.getElementById('wifiIpInput');
+const connectWifiBtn = document.getElementById('connectWifiBtn');
+const applyStreamSettingsBtn = document.getElementById('applyStreamSettingsBtn');
+
+const faultDialogEl = document.getElementById('faultDialog');
+const closeFaultDialogBtn = document.getElementById('closeFaultDialogBtn');
+const faultReportBodyEl = document.getElementById('faultReportBody');
+const reRunFaultBtn = document.getElementById('reRunFaultBtn');
+
+// ── 0. Desktop IPC (Window Controls, License Guard, Auto-Updater, File Picker) ─
 function applyLicenseStatus(status) {
   if (!status) return;
   if (status.deviceId) {
@@ -149,37 +186,20 @@ if (window.desktopAPI && window.desktopAPI.isDesktop) {
   if (winMaxBtn) winMaxBtn.addEventListener('click', () => window.desktopAPI.windowControl('maximize'));
   if (winCloseBtn) winCloseBtn.addEventListener('click', () => window.desktopAPI.windowControl('close'));
 
-  if (checkUpdatesBtn) {
-    checkUpdatesBtn.addEventListener('click', () => {
-      window.desktopAPI.checkForUpdates();
-    });
-  }
+  if (checkUpdatesBtn) checkUpdatesBtn.addEventListener('click', () => window.desktopAPI.checkForUpdates());
   if (downloadUpdateBtn) {
     downloadUpdateBtn.addEventListener('click', () => {
       downloadUpdateBtn.disabled = true;
       window.desktopAPI.downloadUpdate();
     });
   }
-  if (installUpdateBtn) {
-    installUpdateBtn.addEventListener('click', () => {
-      window.desktopAPI.installUpdate();
-    });
-  }
-  if (dismissUpdateBtn && updateBannerEl) {
-    dismissUpdateBtn.addEventListener('click', () => {
-      updateBannerEl.style.display = 'none';
-    });
-  }
+  if (installUpdateBtn) installUpdateBtn.addEventListener('click', () => window.desktopAPI.installUpdate());
+  if (dismissUpdateBtn && updateBannerEl) dismissUpdateBtn.addEventListener('click', () => { updateBannerEl.style.display = 'none'; });
 
   window.desktopAPI.onUpdateStatus((status) => {
     if (!updateBannerEl || !updateBannerTextEl) return;
     updateBannerTextEl.textContent = status.message || '';
-
-    if (status.state === 'checking') {
-      if (updateBtnLabelEl) updateBtnLabelEl.textContent = 'Checking...';
-    } else {
-      if (updateBtnLabelEl) updateBtnLabelEl.textContent = 'Check Updates';
-    }
+    if (updateBtnLabelEl) updateBtnLabelEl.textContent = status.state === 'checking' ? 'Checking...' : 'Check Updates';
 
     if (status.state === 'available') {
       updateBannerEl.style.display = 'flex';
@@ -206,7 +226,232 @@ if (window.desktopAPI && window.desktopAPI.isDesktop) {
   if (checkUpdatesBtn) checkUpdatesBtn.style.display = 'none';
 }
 
-// ── 1. Accurate Coordinates & Ordered GPU Canvas Renderer ───────────────────
+if (dismissDiagBtn && diagBannerEl) {
+  dismissDiagBtn.addEventListener('click', () => { diagBannerEl.style.display = 'none'; });
+}
+
+// ── 1. Native Sliders & Dialog Light-Dismiss Setup ───────────────────────────
+function syncSliderCss(slider, labelEl, formatter) {
+  if (!slider) return;
+  const apply = () => {
+    slider.style.setProperty('--attr-min', slider.min || 0);
+    slider.style.setProperty('--attr-max', slider.max || 100);
+    slider.style.setProperty('--control-value', slider.value);
+    if (labelEl && formatter) labelEl.textContent = formatter(slider.value);
+  };
+  apply();
+  slider.addEventListener('input', apply);
+  return apply;
+}
+
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    const isOutside = (e) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
+    dlg.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e)) dlg.close(); });
+  }
+}
+
+syncSliderCss(cardSizeSliderEl);
+if (cardSizeSliderEl) {
+  const savedZoom = localStorage.getItem('wtsp_card_width');
+  if (savedZoom) {
+    cardSizeSliderEl.value = savedZoom;
+    cardSizeSliderEl.dispatchEvent(new Event('input'));
+  }
+  document.documentElement.style.setProperty('--card-min-width', `${cardSizeSliderEl.value}px`);
+  cardSizeSliderEl.addEventListener('input', () => {
+    document.documentElement.style.setProperty('--card-min-width', `${cardSizeSliderEl.value}px`);
+    localStorage.setItem('wtsp_card_width', cardSizeSliderEl.value);
+  });
+}
+
+const syncMasterResSlider = syncSliderCss(masterResSliderEl, masterResValEl, v => `${v}p`);
+const syncMasterFpsSlider = syncSliderCss(masterFpsSliderEl, masterFpsValEl, v => `${v} FPS`);
+const syncSlaveResSlider = syncSliderCss(slaveResSliderEl, slaveResValEl, v => `${v}p`);
+const syncSlaveFpsSlider = syncSliderCss(slaveFpsSliderEl, slaveFpsValEl, v => `${v} FPS`);
+
+// ── 2. Hardware GPU WebCodecs H.264 Stream Renderer ──────────────────────────
+function extractAvcCodecFromAnnexB(bytes) {
+  if (!bytes || bytes.length < 7) return 'avc1.42E01E';
+  for (let i = 0; i < bytes.length - 6; i++) {
+    let startLen = 0;
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) startLen = 3;
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) startLen = 4;
+
+    if (startLen > 0) {
+      const nalIdx = i + startLen;
+      const nalType = bytes[nalIdx] & 0x1f;
+      if (nalType === 7 && nalIdx + 3 < bytes.length) {
+        const toHex = (n) => n.toString(16).padStart(2, '0').toUpperCase();
+        return `avc1.${toHex(bytes[nalIdx + 1])}${toHex(bytes[nalIdx + 2])}${toHex(bytes[nalIdx + 3])}`;
+      }
+      i = nalIdx;
+    }
+  }
+  return 'avc1.42E01E';
+}
+
+function concatUint8(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+class ScrcpyVideoRenderer {
+  constructor(serial) {
+    this.serial = serial;
+    this.codecStr = 'avc1.42E01E';
+    this.configPacket = null;
+    this.decoder = null;
+    this.needsKeyframe = true;
+    this.hwAccel = 'prefer-hardware';
+    this.width = 0;
+    this.height = 0;
+  }
+
+  _ensureDecoder() {
+    if (typeof VideoDecoder === 'undefined') return null;
+    if (this.decoder && this.decoder.state !== 'closed') return this.decoder;
+
+    this.decoder = new VideoDecoder({
+      output: (frame) => this._renderFrame(frame),
+      error: (err) => {
+        // Retry once with software fallback if hardware decoder rejected profile
+        if (this.hwAccel === 'prefer-hardware') {
+          this.hwAccel = 'no-preference';
+        }
+        this.destroy();
+        this.needsKeyframe = true;
+        console.warn(`[WebCodecs ${this.serial}] reset after error:`, err?.message || err);
+      }
+    });
+    return this.decoder;
+  }
+
+  _renderFrame(frame) {
+    try {
+      const fw = frame.displayWidth || frame.codedWidth;
+      const fh = frame.displayHeight || frame.codedHeight;
+      this.width = fw;
+      this.height = fh;
+
+      const dev = adbDevices.get(this.serial);
+      if (dev && fw && fh) dev.resolution = { width: fw, height: fh };
+
+      const canvas = document.getElementById(`adb-canvas-${this.serial}`);
+      const img = document.getElementById(`adb-screen-${this.serial}`);
+      const placeholder = document.getElementById(`adb-placeholder-${this.serial}`);
+      if (canvas) {
+        if (canvas.width !== fw || canvas.height !== fh) {
+          canvas.width = fw;
+          canvas.height = fh;
+        }
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.drawImage(frame, 0, 0, fw, fh);
+        if (canvas.style.display !== 'block') canvas.style.display = 'block';
+        if (img && img.style.display !== 'none') img.style.display = 'none';
+        if (placeholder && placeholder.style.display !== 'none') placeholder.style.display = 'none';
+      }
+
+      if (this.serial === masterAdbSerial && masterStudioModalEl?.open && masterStudioCanvasEl) {
+        if (masterStudioCanvasEl.width !== fw || masterStudioCanvasEl.height !== fh) {
+          masterStudioCanvasEl.width = fw;
+          masterStudioCanvasEl.height = fh;
+        }
+        const mctx = masterStudioCanvasEl.getContext('2d', { alpha: false });
+        mctx.drawImage(frame, 0, 0, fw, fh);
+        if (masterStudioCanvasEl.style.display !== 'block') masterStudioCanvasEl.style.display = 'block';
+        if (masterStudioScreenEl && masterStudioScreenEl.style.display !== 'none') masterStudioScreenEl.style.display = 'none';
+        if (masterStudioPlaceholderEl && masterStudioPlaceholderEl.style.display !== 'none') masterStudioPlaceholderEl.style.display = 'none';
+      }
+    } finally {
+      frame.close();
+    }
+  }
+
+  pushPacket({ isConfig, isKeyFrame, pts, data }) {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (bytes.length === 0) return;
+
+    const dec = this._ensureDecoder();
+    if (!dec) return;
+
+    if (isConfig) {
+      this.configPacket = bytes;
+      const nextCodec = extractAvcCodecFromAnnexB(bytes);
+      if (dec.state === 'unconfigured' || nextCodec !== this.codecStr) {
+        this.codecStr = nextCodec;
+        dec.configure({
+          codec: this.codecStr,
+          hardwareAcceleration: this.hwAccel,
+          optimizeForLatency: true
+        });
+      }
+      this.needsKeyframe = true;
+      return;
+    }
+
+    if (dec.state === 'unconfigured') {
+      dec.configure({
+        codec: this.codecStr,
+        hardwareAcceleration: this.hwAccel,
+        optimizeForLatency: true
+      });
+    }
+
+    if (this.needsKeyframe && !isKeyFrame) return;
+
+    // Never let decode queue build lag; drop delta frames cleanly until next 1s IDR
+    if (!isKeyFrame && dec.decodeQueueSize > 3) {
+      this.needsKeyframe = true;
+      return;
+    }
+
+    let payload = bytes;
+    if (isKeyFrame) {
+      if (this.configPacket) {
+        payload = concatUint8(this.configPacket, bytes);
+      }
+      this.needsKeyframe = false;
+    }
+
+    try {
+      dec.decode(new EncodedVideoChunk({
+        type: isKeyFrame ? 'key' : 'delta',
+        timestamp: Number.isFinite(pts) ? pts : Math.round(performance.now() * 1000),
+        data: payload
+      }));
+    } catch {
+      this.needsKeyframe = true;
+    }
+  }
+
+  destroy() {
+    if (this.decoder) {
+      try {
+        if (this.decoder.state !== 'closed') this.decoder.close();
+      } catch {}
+      this.decoder = null;
+    }
+  }
+}
+
+function getOrCreateRenderer(serial) {
+  let renderer = videoRenderers.get(serial);
+  if (!renderer) {
+    renderer = new ScrcpyVideoRenderer(serial);
+    videoRenderers.set(serial, renderer);
+  }
+  return renderer;
+}
+
+// ── 3. Coordinate Math & Target Selection Helpers ────────────────────────────
 function calculateAccurateCoordinates(event, containerEl, mediaEl, nativeWidth = 1080, nativeHeight = 1920) {
   const targetRect = (mediaEl && mediaEl.style.display !== 'none' && mediaEl.offsetWidth > 0)
     ? mediaEl.getBoundingClientRect()
@@ -252,40 +497,30 @@ function getActiveMasterMediaEl() {
   return masterStudioScreenEl;
 }
 
-async function drawJpegBufferToCanvas(canvas, buf) {
-  if (!canvas || !buf) return;
-  const key = canvas.id;
-  let state = canvasDrawState.get(key);
-  if (!state) {
-    state = { drawing: false, pendingBuf: null };
-    canvasDrawState.set(key, state);
+function getMirrorTargets() {
+  const targets = new Set();
+  if (masterAdbSerial && adbDevices.has(masterAdbSerial)) {
+    targets.add(masterAdbSerial);
   }
-  state.pendingBuf = buf;
-  if (state.drawing) return;
+  for (const s of selectedSerials) {
+    if (adbDevices.has(s)) targets.add(s);
+  }
+  return Array.from(targets);
+}
 
-  state.drawing = true;
-  try {
-    while (state.pendingBuf) {
-      const nextBuf = state.pendingBuf;
-      state.pendingBuf = null;
-      const blob = new Blob([nextBuf], { type: 'image/jpeg' });
-      const bitmap = await createImageBitmap(blob);
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-      }
-      const ctx = canvas.getContext('2d', { alpha: false });
-      ctx.drawImage(bitmap, 0, 0);
-      bitmap.close();
-    }
-  } catch {
-    // ignore transient decode error
-  } finally {
-    state.drawing = false;
+function getBatchActionTargets() {
+  const chosen = Array.from(selectedSerials).filter(s => adbDevices.has(s));
+  return chosen.length > 0 ? chosen : Array.from(adbDevices.keys());
+}
+
+function updateSelectionCounters() {
+  const validSelected = Array.from(selectedSerials).filter(s => adbDevices.has(s)).length;
+  if (selectedCountBadgeEl) {
+    selectedCountBadgeEl.textContent = `${validSelected} selected`;
   }
 }
 
-// ── 2. Logger & Cursor Mirroring ────────────────────────────────────────────
+// ── 4. Logger & Cursor Sync ──────────────────────────────────────────────────
 function logFeed(msg) {
   if (!feedStreamEl) return;
   const time = new Date().toLocaleTimeString();
@@ -316,10 +551,14 @@ if (toggleFollowMouseBtn) toggleFollowMouseBtn.addEventListener('click', toggleF
 if (modalFollowMouseBtn) modalFollowMouseBtn.addEventListener('click', toggleFollowMouse);
 
 function setSlaveCursorsState(stateClass, enabled) {
+  const mirrorSet = new Set(getMirrorTargets());
   document.querySelectorAll('.ghost-cursor').forEach(c => {
     const card = c.closest('.device-card');
-    if (card && card.id !== `device-card-${masterAdbSerial}`) {
+    const serial = card?.getAttribute('data-id');
+    if (serial && serial !== masterAdbSerial && mirrorSet.has(serial)) {
       c.classList.toggle(stateClass, enabled);
+    } else if (enabled === false) {
+      c.classList.remove(stateClass);
     }
   });
 }
@@ -332,12 +571,16 @@ function scheduleCursorUpdate(xPct, yPct) {
   if (!mouseRafPending) {
     mouseRafPending = true;
     requestAnimationFrame(() => {
+      const mirrorSet = new Set(getMirrorTargets());
       document.querySelectorAll('.ghost-cursor').forEach(cursor => {
         const card = cursor.closest('.device-card');
-        if (card && card.id !== `device-card-${masterAdbSerial}`) {
+        const serial = card?.getAttribute('data-id');
+        if (serial && serial !== masterAdbSerial && mirrorSet.has(serial)) {
           cursor.style.left = `${targetCursorX}%`;
-          cursor.style.top  = `${targetCursorY}%`;
+          cursor.style.top = `${targetCursorY}%`;
           cursor.classList.add('visible');
+        } else {
+          cursor.classList.remove('visible');
         }
       });
       mouseRafPending = false;
@@ -345,17 +588,281 @@ function scheduleCursorUpdate(xPct, yPct) {
   }
 }
 
-// ── 3. Phone Grid Renderer ──────────────────────────────────────────────────
-function renderAndroidGrid() {
+// ── 5. Shared Real-Time Pointer Binder (60fps DOWN / MOVE / UP + Scroll) ─────
+function bindTouchViewport(viewportEl, getSerialFn, getMediaElFn, ringEl, isModal) {
+  let pointerState = null;
+  let holdTimer = null;
+  let isHolding = false;
+  let moveRaf = false;
+  let latestMoveCoords = null;
+  let lastWheelAt = 0;
+
+  const clearPressVisuals = () => {
+    if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    isHolding = false;
+    viewportEl.classList.remove('is-pressing', 'is-holding');
+    if (ringEl) ringEl.classList.remove('active', 'holding');
+    setSlaveCursorsState('is-pressing', false);
+    setSlaveCursorsState('is-holding', false);
+  };
+
+  viewportEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const serial = getSerialFn();
+    if (!serial) return;
+    const dev = adbDevices.get(serial);
+    const nativeW = dev?.resolution?.width || 1080;
+    const nativeH = dev?.resolution?.height || 1920;
+    const coords = calculateAccurateCoordinates(e, viewportEl, getMediaElFn(serial), nativeW, nativeH);
+    const targets = (serial === masterAdbSerial) ? getMirrorTargets() : [serial];
+
+    pointerState = {
+      serial,
+      targets,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      time: Date.now(),
+      moved: false,
+      pointerId: e.pointerId,
+      ...coords
+    };
+    isHolding = false;
+
+    try { viewportEl.setPointerCapture(e.pointerId); } catch {}
+    viewportEl.classList.add('is-pressing');
+    if (serial === masterAdbSerial) setSlaveCursorsState('is-pressing', true);
+
+    // Send native scrcpy ACTION_DOWN immediately (<2ms)
+    socket.emit('adb_touch', {
+      action: 0,
+      xPct: coords.xPct,
+      yPct: coords.yPct,
+      targetSerials: targets,
+      pointerId: -2
+    });
+
+    if (ringEl) {
+      const vpRect = viewportEl.getBoundingClientRect();
+      ringEl.style.left = `${((e.clientX - vpRect.left) / vpRect.width) * 100}%`;
+      ringEl.style.top = `${((e.clientY - vpRect.top) / vpRect.height) * 100}%`;
+      ringEl.classList.remove('holding');
+      ringEl.classList.add('active');
+    }
+
+    holdTimer = setTimeout(() => {
+      if (!pointerState || pointerState.moved) return;
+      isHolding = true;
+      viewportEl.classList.add('is-holding');
+      if (ringEl) {
+        ringEl.classList.remove('active');
+        ringEl.classList.add('holding');
+      }
+      if (serial === masterAdbSerial) setSlaveCursorsState('is-holding', true);
+    }, 320);
+  });
+
+  viewportEl.addEventListener('pointermove', (e) => {
+    const serial = getSerialFn();
+    if (serial === masterAdbSerial && isFollowMouseEnabled) {
+      const dev = adbDevices.get(serial);
+      const nativeW = dev?.resolution?.width || 1080;
+      const nativeH = dev?.resolution?.height || 1920;
+      const hoverCoords = calculateAccurateCoordinates(e, viewportEl, getMediaElFn(serial), nativeW, nativeH);
+      scheduleCursorUpdate(hoverCoords.xPct, hoverCoords.yPct);
+    }
+
+    if (!pointerState) return;
+    const dev = adbDevices.get(pointerState.serial);
+    const nativeW = dev?.resolution?.width || 1080;
+    const nativeH = dev?.resolution?.height || 1920;
+    latestMoveCoords = calculateAccurateCoordinates(e, viewportEl, getMediaElFn(pointerState.serial), nativeW, nativeH);
+
+    if (Math.hypot(e.clientX - pointerState.clientX, e.clientY - pointerState.clientY) > 10) {
+      pointerState.moved = true;
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      isHolding = false;
+      viewportEl.classList.remove('is-holding');
+      if (ringEl) ringEl.classList.remove('holding', 'active');
+      if (pointerState.serial === masterAdbSerial) setSlaveCursorsState('is-holding', false);
+    }
+
+    if (!moveRaf) {
+      moveRaf = true;
+      requestAnimationFrame(() => {
+        moveRaf = false;
+        if (!pointerState || !latestMoveCoords) return;
+        socket.emit('adb_touch', {
+          action: 2,
+          xPct: latestMoveCoords.xPct,
+          yPct: latestMoveCoords.yPct,
+          targetSerials: pointerState.targets,
+          pointerId: -2
+        });
+      });
+    }
+  });
+
+  const finishPointer = (e, cancelled = false) => {
+    if (!pointerState) return;
+    try { viewportEl.releasePointerCapture(pointerState.pointerId); } catch {}
+
+    const ps = pointerState;
+    pointerState = null;
+    latestMoveCoords = null;
+
+    const dev = adbDevices.get(ps.serial);
+    const nativeW = dev?.resolution?.width || 1080;
+    const nativeH = dev?.resolution?.height || 1920;
+    const endCoords = cancelled
+      ? { xPct: ps.xPct, yPct: ps.yPct }
+      : calculateAccurateCoordinates(e, viewportEl, getMediaElFn(ps.serial), nativeW, nativeH);
+    const heldMs = Date.now() - ps.time;
+    const dist = Math.hypot((e.clientX ?? ps.clientX) - ps.clientX, (e.clientY ?? ps.clientY) - ps.clientY);
+    const wasHold = isHolding || heldMs >= 450;
+
+    clearPressVisuals();
+
+    // Immediate scrcpy ACTION_UP
+    socket.emit('adb_touch', {
+      action: 1,
+      xPct: endCoords.xPct,
+      yPct: endCoords.yPct,
+      targetSerials: ps.targets,
+      pointerId: -2
+    });
+
+    // If any target lacks active scrcpy control, dispatch fallback ADB command
+    const needsFallback = ps.targets.some(s => !adbDevices.get(s)?.controlReady);
+    if (needsFallback && !cancelled) {
+      const fallbackTargets = ps.targets.filter(s => !adbDevices.get(s)?.controlReady);
+      if (dist > 12) {
+        socket.emit('adb_swipe', {
+          x1Pct: ps.xPct, y1Pct: ps.yPct,
+          x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
+          durationMs: Math.max(120, Math.min(500, heldMs)),
+          targetSerials: fallbackTargets
+        });
+      } else if (wasHold) {
+        socket.emit('adb_long_press', {
+          xPct: endCoords.xPct, yPct: endCoords.yPct,
+          durationMs: Math.max(550, Math.min(1800, heldMs)),
+          targetSerials: fallbackTargets
+        });
+      } else {
+        socket.emit('adb_tap', {
+          xPct: endCoords.xPct, yPct: endCoords.yPct,
+          targetSerials: fallbackTargets
+        });
+      }
+    }
+
+    if (dist <= 12) {
+      logFeed(ps.serial === masterAdbSerial
+        ? `${wasHold ? 'Hold' : 'Tap'} mirrored (${ps.targets.length} phone${ps.targets.length === 1 ? '' : 's'})`
+        : `${wasHold ? 'Hold' : 'Tap'} on ${ps.serial}`);
+    }
+  };
+
+  viewportEl.addEventListener('pointerup', (e) => finishPointer(e, false));
+  viewportEl.addEventListener('pointercancel', (e) => finishPointer(e, true));
+  viewportEl.addEventListener('mouseleave', () => {
+    if (!pointerState) clearPressVisuals();
+    if (!isModal && getSerialFn() === masterAdbSerial) {
+      document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
+    }
+  });
+
+  viewportEl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const now = Date.now();
+    if (now - lastWheelAt < 28) return;
+    lastWheelAt = now;
+
+    const serial = getSerialFn();
+    if (!serial) return;
+    const dev = adbDevices.get(serial);
+    const nativeW = dev?.resolution?.width || 1080;
+    const nativeH = dev?.resolution?.height || 1920;
+    const coords = calculateAccurateCoordinates(e, viewportEl, getMediaElFn(serial), nativeW, nativeH);
+    const targets = (serial === masterAdbSerial) ? getMirrorTargets() : [serial];
+
+    const vScroll = Math.max(-8, Math.min(8, -e.deltaY / 100));
+    const hScroll = Math.max(-8, Math.min(8, -e.deltaX / 100));
+    socket.emit('adb_scroll', {
+      xPct: coords.xPct,
+      yPct: coords.yPct,
+      hScroll,
+      vScroll,
+      targetSerials: targets
+    });
+  }, { passive: false });
+}
+
+// ── 6. Non-Flicker Grid Updater & Renderer ───────────────────────────────────
+function getFilteredSerials() {
+  return adbDisplayOrder.filter(s => {
+    const d = adbDevices.get(s);
+    if (!d) return false;
+    if (activeFilter === 'usb') return d.connectionType === 'usb';
+    if (activeFilter === 'tcp') return d.connectionType === 'tcp';
+    return true;
+  });
+}
+
+function updateCardMetadataInPlace() {
+  for (const [serial, dev] of adbDevices) {
+    const card = document.getElementById(`device-card-${serial}`);
+    if (!card) continue;
+
+    const isMaster = serial === masterAdbSerial;
+    const isSelected = selectedSerials.has(serial);
+    card.classList.toggle('is-master', isMaster);
+    card.classList.toggle('is-selected', isSelected);
+
+    const cb = card.querySelector('.device-select-cb');
+    if (cb) cb.checked = isSelected;
+
+    const tag = card.querySelector('.instance-tag');
+    if (tag) {
+      tag.textContent = dev.controlReady ? 'LIVE' : (dev.connectionType || 'usb').toUpperCase();
+      tag.classList.toggle('is-ctrl', Boolean(dev.controlReady));
+    }
+
+    const faultBox = card.querySelector('.device-fault-strip');
+    if (dev.fault?.message) {
+      if (faultBox) {
+        faultBox.textContent = dev.fault.message;
+      } else {
+        const header = card.querySelector('.device-card-header');
+        if (header) {
+          const div = document.createElement('div');
+          div.className = 'device-fault-strip';
+          div.textContent = dev.fault.message;
+          header.insertAdjacentElement('afterend', div);
+        }
+      }
+    } else if (faultBox) {
+      faultBox.remove();
+    }
+  }
+  updateSelectionCounters();
+}
+
+function renderAndroidGrid(forceRebuild = false) {
   const currentSerials = Array.from(adbDevices.keys());
   adbDisplayOrder = adbDisplayOrder.filter(s => adbDevices.has(s));
   for (const s of currentSerials) {
     if (!adbDisplayOrder.includes(s)) adbDisplayOrder.push(s);
+    if (!userTouchedSelection && !selectedSerials.has(s)) {
+      selectedSerials.add(s);
+    }
+  }
+  for (const s of Array.from(selectedSerials)) {
+    if (!adbDevices.has(s)) selectedSerials.delete(s);
   }
 
   const totalCount = adbDevices.size;
   const connectedCount = Array.from(adbDevices.values()).filter(d => d.status === 'online').length;
-
   if (totalUnitsCountEl) totalUnitsCountEl.textContent = totalCount;
   if (activeUnitsCountEl) activeUnitsCountEl.textContent = connectedCount;
   if (activeFilterCountEl) activeFilterCountEl.textContent = `${connectedCount} online`;
@@ -378,8 +885,9 @@ function renderAndroidGrid() {
     if (openMasterStudioBtn) openMasterStudioBtn.style.display = 'none';
   }
 
-  if (totalCount === 0) {
-    phoneFarmGridEl.innerHTML = `
+  const visibleSerials = getFilteredSerials();
+  if (totalCount === 0 || visibleSerials.length === 0) {
+    phoneFarmGridEl.innerHTML = totalCount === 0 ? `
       <div style="grid-column: 1/-1; text-align: center; padding: 48px 16px; color: var(--text-muted);">
         <p style="font-weight: 600; font-size: 14px; color: var(--text-primary);">No USB Phones Detected</p>
         <div class="usb-checklist-box">
@@ -391,23 +899,41 @@ function renderAndroidGrid() {
           </ol>
         </div>
       </div>
+    ` : `
+      <div style="grid-column: 1/-1; text-align: center; padding: 40px 16px; color: var(--text-muted);">
+        <p style="font-size: 13px;">No devices match the "${escapeHtml(activeFilter.toUpperCase())}" filter.</p>
+      </div>
     `;
+    updateSelectionCounters();
+    return;
+  }
+
+  // Skip full DOM rebuild if the exact ordered cards already exist (prevents video flicker)
+  const existingIds = Array.from(phoneFarmGridEl.children).map(el => el.getAttribute('data-id')).filter(Boolean);
+  const currentMasterRendered = Array.from(phoneFarmGridEl.children).find(el => el.classList.contains('is-master'))?.getAttribute('data-id') || null;
+  if (!forceRebuild &&
+      existingIds.length === visibleSerials.length &&
+      existingIds.every((id, idx) => id === visibleSerials[idx]) &&
+      currentMasterRendered === masterAdbSerial) {
+    updateCardMetadataInPlace();
     return;
   }
 
   phoneFarmGridEl.innerHTML = '';
 
-  adbDisplayOrder.forEach((serial) => {
+  visibleSerials.forEach((serial) => {
     const dev = adbDevices.get(serial);
     if (!dev) return;
 
     const isMaster = (dev.serial === masterAdbSerial);
+    const isSelected = selectedSerials.has(dev.serial);
     const safeModel = escapeHtml(dev.model || 'Android');
     const safeSerial = escapeHtml(dev.serial);
     const cachedFrame = lastAdbScreenshots.get(dev.serial);
+    const tagText = dev.controlReady ? 'LIVE' : escapeHtml((dev.connectionType || 'usb').toUpperCase());
 
     const card = document.createElement('div');
-    card.className = `device-card ${isMaster ? 'is-master' : ''}`;
+    card.className = `device-card ${isMaster ? 'is-master' : ''} ${isSelected ? 'is-selected' : ''}`;
     card.id = `device-card-${dev.serial}`;
     card.setAttribute('draggable', 'false');
     card.setAttribute('data-id', dev.serial);
@@ -415,21 +941,21 @@ function renderAndroidGrid() {
     card.innerHTML = `
       <div class="phone-notch"><div class="phone-notch-pill"></div></div>
       <div class="device-card-header" title="Drag header to reorder">
-        <div class="instance-label">
-          <span>${safeModel}</span>
-          ${isMaster ? '<span class="master-indicator">MASTER</span>' : ''}
+        <div class="card-select-wrap">
+          <input type="checkbox" class="device-select-cb" data-serial="${safeSerial}" ${isSelected ? 'checked' : ''} aria-label="Select ${safeModel}">
+          <div class="instance-label">
+            <span>${safeModel}</span>
+            ${isMaster ? '<span class="master-indicator">MASTER</span>' : ''}
+          </div>
         </div>
-        <span class="instance-tag">${escapeHtml((dev.connectionType || 'usb').toUpperCase())}</span>
+        <span class="instance-tag ${dev.controlReady ? 'is-ctrl' : ''}">${tagText}</span>
       </div>
+      ${dev.fault?.message ? `<div class="device-fault-strip">${escapeHtml(dev.fault.message)}</div>` : ''}
 
       <div class="phone-screen-viewport adb-viewport" id="viewport-${safeSerial}" data-serial="${safeSerial}" style="aspect-ratio: 9/16;">
         <div class="ghost-cursor" id="cursor-${safeSerial}"></div>
         <div class="touch-hold-ring" id="hold-ring-${safeSerial}"></div>
-        <canvas
-          id="adb-canvas-${safeSerial}"
-          class="android-screen-img"
-          style="display: none;"
-        ></canvas>
+        <canvas id="adb-canvas-${safeSerial}" class="android-screen-img" style="display: none;"></canvas>
         <img
           id="adb-screen-${safeSerial}"
           class="android-screen-img"
@@ -439,26 +965,26 @@ function renderAndroidGrid() {
         >
         <div class="puppet-placeholder" id="adb-placeholder-${safeSerial}" style="display: ${cachedFrame ? 'none' : 'flex'};">
           <div class="unpaired-title">${safeModel}</div>
-          <div class="unpaired-subtitle" style="margin-top: 4px;">Starting video stream...</div>
+          <div class="unpaired-subtitle" style="margin-top: 4px;">Connecting H.264 stream...</div>
         </div>
       </div>
 
       <div class="android-soft-nav">
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="4" title="Back">Back</button>
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="3" title="Home">Home</button>
-        <button class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="187" title="Recent Apps">Apps</button>
+        <button type="button" class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="4" title="Back">Back</button>
+        <button type="button" class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="3" title="Home">Home</button>
+        <button type="button" class="android-nav-btn adb-key-btn" data-serial="${safeSerial}" data-key="187" title="Recent Apps">Apps</button>
       </div>
 
       <div class="device-card-footer">
-        <button class="btn-card btn-master ${isMaster ? 'is-active' : ''} adb-master-btn" data-serial="${safeSerial}">
+        <button type="button" class="btn-card btn-master ${isMaster ? 'is-active' : ''} adb-master-btn" data-serial="${safeSerial}">
           ${isMaster ? 'Master' : 'Set Master'}
         </button>
         ${isMaster ? `
-          <button class="btn-card adb-expand-btn" data-serial="${safeSerial}" title="Expand Master View">
+          <button type="button" class="btn-card adb-expand-btn" data-serial="${safeSerial}" title="Expand Master View">
             Expand
           </button>
         ` : ''}
-        <button class="btn-card adb-open-wa-btn" data-serial="${safeSerial}" title="Open WhatsApp on this phone">
+        <button type="button" class="btn-card adb-open-wa-btn" data-serial="${safeSerial}" title="Open WhatsApp on this phone">
           WhatsApp
         </button>
       </div>
@@ -466,26 +992,31 @@ function renderAndroidGrid() {
 
     phoneFarmGridEl.appendChild(card);
 
-    const cachedBin = lastAdbBinaryFrames.get(dev.serial);
-    if (cachedBin) {
-      const c = document.getElementById(`adb-canvas-${dev.serial}`);
-      const p = document.getElementById(`adb-placeholder-${dev.serial}`);
-      const i = document.getElementById(`adb-screen-${dev.serial}`);
-      if (c) {
-        c.style.display = 'block';
-        if (i) i.style.display = 'none';
-        if (p) p.style.display = 'none';
-        drawJpegBufferToCanvas(c, cachedBin);
-      }
+    const vp = document.getElementById(`viewport-${dev.serial}`);
+    const ring = document.getElementById(`hold-ring-${dev.serial}`);
+    if (vp) {
+      bindTouchViewport(vp, () => dev.serial, getActiveAndroidMediaEl, ring, false);
     }
   });
 
-  attachAndroidInteractiveEvents();
+  attachCardButtonEvents();
   attachDragAndDropEvents();
+  updateSelectionCounters();
+  socket.emit('adb_request_sync');
 }
 
-// ── 4. Touch, Long-Press, Swipe, Scroll & Soft Keys ─────────────────────────
-function attachAndroidInteractiveEvents() {
+function attachCardButtonEvents() {
+  document.querySelectorAll('.device-select-cb').forEach(cb => {
+    cb.addEventListener('mousedown', (e) => e.stopPropagation());
+    cb.addEventListener('change', (e) => {
+      userTouchedSelection = true;
+      const serial = cb.getAttribute('data-serial');
+      if (e.target.checked) selectedSerials.add(serial);
+      else selectedSerials.delete(serial);
+      updateCardMetadataInPlace();
+    });
+  });
+
   document.querySelectorAll('.adb-master-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -493,7 +1024,7 @@ function attachAndroidInteractiveEvents() {
       masterAdbSerial = serial;
       socket.emit('adb_set_master', { serial });
       logFeed(`Master device set to ${serial}`);
-      renderAndroidGrid();
+      renderAndroidGrid(true);
     });
   });
 
@@ -521,171 +1052,28 @@ function attachAndroidInteractiveEvents() {
       const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : 'Apps';
 
       if (serial === masterAdbSerial) {
-        socket.emit('adb_key', { keyCode });
-        logFeed(`Master [${keyName}] mirrored to all phones`);
+        const targets = getMirrorTargets();
+        socket.emit('adb_key', { keyCode, targetSerials: targets });
+        logFeed(`Master [${keyName}] mirrored to ${targets.length} phone(s)`);
       } else {
         socket.emit('adb_single_key', { serial, keyCode });
         logFeed(`Sent [${keyName}] to ${serial}`);
       }
     });
   });
-
-  document.querySelectorAll('.adb-viewport').forEach(vp => {
-    const serial = vp.getAttribute('data-serial');
-    const dev = adbDevices.get(serial);
-    const nativeW = dev?.resolution?.width || 1080;
-    const nativeH = dev?.resolution?.height || 1920;
-    const ringEl = document.getElementById(`hold-ring-${serial}`);
-
-    let pointerStart = null;
-    let holdTimer = null;
-    let isHolding = false;
-
-    const clearPressVisuals = () => {
-      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-      isHolding = false;
-      vp.classList.remove('is-pressing', 'is-holding');
-      if (ringEl) ringEl.classList.remove('active', 'holding');
-      if (serial === masterAdbSerial) {
-        setSlaveCursorsState('is-pressing', false);
-        setSlaveCursorsState('is-holding', false);
-      }
-    };
-
-    vp.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      const mediaEl = getActiveAndroidMediaEl(serial);
-      const coords = calculateAccurateCoordinates(e, vp, mediaEl, nativeW, nativeH);
-      pointerStart = { clientX: e.clientX, clientY: e.clientY, time: Date.now(), ...coords };
-      isHolding = false;
-
-      vp.classList.add('is-pressing');
-      if (serial === masterAdbSerial) setSlaveCursorsState('is-pressing', true);
-
-      if (ringEl) {
-        const vpRect = vp.getBoundingClientRect();
-        ringEl.style.left = `${((e.clientX - vpRect.left) / vpRect.width) * 100}%`;
-        ringEl.style.top  = `${((e.clientY - vpRect.top) / vpRect.height) * 100}%`;
-        ringEl.classList.remove('holding');
-        ringEl.classList.add('active');
-      }
-
-      holdTimer = setTimeout(() => {
-        if (!pointerStart) return;
-        isHolding = true;
-        vp.classList.add('is-holding');
-        if (ringEl) {
-          ringEl.classList.remove('active');
-          ringEl.classList.add('holding');
-        }
-        if (serial === masterAdbSerial) setSlaveCursorsState('is-holding', true);
-      }, 320);
-    });
-
-    vp.addEventListener('pointermove', (e) => {
-      if (!pointerStart) return;
-      if (Math.hypot(e.clientX - pointerStart.clientX, e.clientY - pointerStart.clientY) > 12) {
-        if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-        isHolding = false;
-        vp.classList.remove('is-holding');
-        if (ringEl) ringEl.classList.remove('holding', 'active');
-        if (serial === masterAdbSerial) setSlaveCursorsState('is-holding', false);
-      }
-    });
-
-    vp.addEventListener('pointerup', (e) => {
-      if (!pointerStart) return;
-      const heldMs = Date.now() - pointerStart.time;
-      const dx = e.clientX - pointerStart.clientX;
-      const dy = e.clientY - pointerStart.clientY;
-      const dist = Math.hypot(dx, dy);
-      const mediaEl = getActiveAndroidMediaEl(serial);
-      const endCoords = calculateAccurateCoordinates(e, vp, mediaEl, nativeW, nativeH);
-      const startCopy = pointerStart;
-      const wasHold = isHolding || heldMs >= 450;
-
-      pointerStart = null;
-      clearPressVisuals();
-
-      if (dist > 12) {
-        const durationMs = Math.max(120, Math.min(550, heldMs));
-        if (serial === masterAdbSerial) {
-          socket.emit('adb_swipe', {
-            x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
-            x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
-            durationMs
-          });
-          logFeed(`Master swipe mirrored to ${adbDevices.size} phone(s)`);
-        } else {
-          socket.emit('adb_single_swipe', {
-            serial,
-            x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
-            x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
-            durationMs
-          });
-        }
-      } else if (wasHold) {
-        const holdDur = Math.max(550, Math.min(1800, heldMs));
-        if (serial === masterAdbSerial) {
-          socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
-          logFeed(`Long press (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) mirrored`);
-        } else {
-          socket.emit('adb_single_long_press', { serial, xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
-          logFeed(`Long press on ${serial}`);
-        }
-      } else {
-        if (serial === masterAdbSerial) {
-          socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
-          logFeed(`Tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%) mirrored`);
-        } else {
-          socket.emit('adb_single_tap', { serial, xPct: endCoords.xPct, yPct: endCoords.yPct });
-          logFeed(`Single tap on ${serial}`);
-        }
-      }
-    });
-
-    vp.addEventListener('pointercancel', () => { pointerStart = null; clearPressVisuals(); });
-    vp.addEventListener('pointerleave', () => { if (!pointerStart) clearPressVisuals(); });
-
-    vp.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      const swipeDown = e.deltaY < 0;
-      const y1Pct = swipeDown ? 35 : 70;
-      const y2Pct = swipeDown ? 70 : 35;
-      if (serial === masterAdbSerial) {
-        socket.emit('adb_swipe', { x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 200 });
-      } else {
-        socket.emit('adb_single_swipe', { serial, x1Pct: 50, y1Pct, x2Pct: 50, y2Pct, durationMs: 200 });
-      }
-    }, { passive: false });
-  });
-
-  if (masterAdbSerial && adbDevices.has(masterAdbSerial)) {
-    const masterVp = document.getElementById(`viewport-${masterAdbSerial}`);
-    if (masterVp) {
-      masterVp.addEventListener('mousemove', (e) => {
-        if (!isFollowMouseEnabled) return;
-        const rect = masterVp.getBoundingClientRect();
-        scheduleCursorUpdate(
-          ((e.clientX - rect.left) / rect.width) * 100,
-          ((e.clientY - rect.top) / rect.height) * 100
-        );
-      });
-      masterVp.addEventListener('mouseleave', () => {
-        document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
-      });
-    }
-  }
 }
 
-// ── 5. Header-Only Drag and Drop Reordering ─────────────────────────────────
+// ── 7. Header-Only Drag and Drop Reordering ──────────────────────────────────
 function attachDragAndDropEvents() {
   const cards = document.querySelectorAll('.device-card');
 
   cards.forEach(card => {
     const header = card.querySelector('.device-card-header');
     if (header) {
-      header.addEventListener('mousedown', () => card.setAttribute('draggable', 'true'));
+      header.addEventListener('mousedown', (e) => {
+        if (e.target.closest('input')) return;
+        card.setAttribute('draggable', 'true');
+      });
       header.addEventListener('mouseup', () => card.setAttribute('draggable', 'false'));
     }
 
@@ -725,30 +1113,32 @@ function attachDragAndDropEvents() {
         adbDisplayOrder.splice(toIndex, 0, draggedId);
         localStorage.setItem('wtsp_adb_order', JSON.stringify(adbDisplayOrder));
         logFeed(`Moved ${draggedId} to position ${toIndex + 1}`);
-        renderAndroidGrid();
+        renderAndroidGrid(true);
       }
     });
   });
 }
 
-// ── 6. Master Expanded Modal ────────────────────────────────────────────────
+// ── 8. Native Dialogs (Master Studio, Mirror Settings, Fault Diagnostics) ────
 function openMasterStudio() {
-  if (!masterAdbSerial) return;
-  isMasterModalOpen = true;
+  if (!masterAdbSerial || !masterStudioModalEl) return;
 
   if (masterFocusTitleEl) {
-    masterFocusTitleEl.textContent = masterAdbSerial;
+    const dev = adbDevices.get(masterAdbSerial);
+    masterFocusTitleEl.textContent = dev?.model ? `${dev.model} (${masterAdbSerial})` : masterAdbSerial;
   }
 
-  const cachedBin = lastAdbBinaryFrames.get(masterAdbSerial);
+  const cardCanvas = document.getElementById(`adb-canvas-${masterAdbSerial}`);
   const cachedFrame = lastAdbScreenshots.get(masterAdbSerial);
 
   if (masterStudioCanvasEl && masterStudioScreenEl && masterStudioPlaceholderEl) {
-    if (cachedBin) {
+    if (cardCanvas && cardCanvas.width > 0) {
+      masterStudioCanvasEl.width = cardCanvas.width;
+      masterStudioCanvasEl.height = cardCanvas.height;
+      masterStudioCanvasEl.getContext('2d', { alpha: false }).drawImage(cardCanvas, 0, 0);
       masterStudioScreenEl.style.display = 'none';
       masterStudioCanvasEl.style.display = 'block';
       masterStudioPlaceholderEl.style.display = 'none';
-      drawJpegBufferToCanvas(masterStudioCanvasEl, cachedBin);
     } else if (cachedFrame) {
       masterStudioCanvasEl.style.display = 'none';
       masterStudioScreenEl.src = cachedFrame;
@@ -762,132 +1152,27 @@ function openMasterStudio() {
     }
   }
 
-  if (masterStudioModalEl) masterStudioModalEl.classList.add('show');
+  if (!masterStudioModalEl.open) {
+    masterStudioModalEl.showModal();
+  }
 }
 
 function closeMasterStudio() {
-  isMasterModalOpen = false;
-  if (masterStudioModalEl) masterStudioModalEl.classList.remove('show');
+  if (masterStudioModalEl?.open) masterStudioModalEl.close();
 }
 
 if (openMasterStudioBtn) openMasterStudioBtn.addEventListener('click', openMasterStudio);
 if (closeMasterStudioBtn) closeMasterStudioBtn.addEventListener('click', closeMasterStudio);
 
 if (masterStudioViewportEl) {
-  let modalPointerStart = null;
-  let modalHoldTimer = null;
-  let modalIsHolding = false;
+  bindTouchViewport(masterStudioViewportEl, () => masterAdbSerial, () => getActiveMasterMediaEl(), masterTouchRingEl, true);
+}
 
-  const clearModalPress = () => {
-    if (modalHoldTimer) { clearTimeout(modalHoldTimer); modalHoldTimer = null; }
-    modalIsHolding = false;
-    masterStudioViewportEl.classList.remove('is-pressing', 'is-holding');
-    if (masterTouchRingEl) masterTouchRingEl.classList.remove('active', 'holding');
-    setSlaveCursorsState('is-pressing', false);
-    setSlaveCursorsState('is-holding', false);
-  };
-
-  masterStudioViewportEl.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !masterAdbSerial) return;
-    const dev = adbDevices.get(masterAdbSerial);
-    const nativeW = dev?.resolution?.width || 1080;
-    const nativeH = dev?.resolution?.height || 1920;
-    const coords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
-    modalPointerStart = { clientX: e.clientX, clientY: e.clientY, time: Date.now(), ...coords };
-    modalIsHolding = false;
-
-    masterStudioViewportEl.classList.add('is-pressing');
-    setSlaveCursorsState('is-pressing', true);
-
-    if (masterTouchRingEl) {
-      const vpRect = masterStudioViewportEl.getBoundingClientRect();
-      masterTouchRingEl.style.left = `${((e.clientX - vpRect.left) / vpRect.width) * 100}%`;
-      masterTouchRingEl.style.top  = `${((e.clientY - vpRect.top) / vpRect.height) * 100}%`;
-      masterTouchRingEl.classList.remove('holding');
-      masterTouchRingEl.classList.add('active');
-    }
-
-    modalHoldTimer = setTimeout(() => {
-      if (!modalPointerStart) return;
-      modalIsHolding = true;
-      masterStudioViewportEl.classList.add('is-holding');
-      if (masterTouchRingEl) {
-        masterTouchRingEl.classList.remove('active');
-        masterTouchRingEl.classList.add('holding');
-      }
-      setSlaveCursorsState('is-holding', true);
-    }, 320);
-  });
-
-  masterStudioViewportEl.addEventListener('pointermove', (e) => {
-    if (!modalPointerStart) return;
-    if (Math.hypot(e.clientX - modalPointerStart.clientX, e.clientY - modalPointerStart.clientY) > 12) {
-      if (modalHoldTimer) { clearTimeout(modalHoldTimer); modalHoldTimer = null; }
-      modalIsHolding = false;
-      masterStudioViewportEl.classList.remove('is-holding');
-      if (masterTouchRingEl) masterTouchRingEl.classList.remove('holding', 'active');
-      setSlaveCursorsState('is-holding', false);
-    }
-  });
-
-  masterStudioViewportEl.addEventListener('pointerup', (e) => {
-    if (!masterAdbSerial || !modalPointerStart) return;
-    const dev = adbDevices.get(masterAdbSerial);
-    const nativeW = dev?.resolution?.width || 1080;
-    const nativeH = dev?.resolution?.height || 1920;
-    const heldMs = Date.now() - modalPointerStart.time;
-    const dx = e.clientX - modalPointerStart.clientX;
-    const dy = e.clientY - modalPointerStart.clientY;
-    const endCoords = calculateAccurateCoordinates(e, masterStudioViewportEl, getActiveMasterMediaEl(), nativeW, nativeH);
-    const startCopy = modalPointerStart;
-    const wasHold = modalIsHolding || heldMs >= 450;
-
-    modalPointerStart = null;
-    clearModalPress();
-
-    if (Math.hypot(dx, dy) > 12) {
-      const durationMs = Math.max(120, Math.min(550, heldMs));
-      socket.emit('adb_swipe', {
-        x1Pct: startCopy.xPct, y1Pct: startCopy.yPct,
-        x2Pct: endCoords.xPct, y2Pct: endCoords.yPct,
-        durationMs
-      });
-      logFeed('Master swipe mirrored');
-    } else if (wasHold) {
-      const holdDur = Math.max(550, Math.min(1800, heldMs));
-      socket.emit('adb_long_press', { xPct: endCoords.xPct, yPct: endCoords.yPct, durationMs: holdDur });
-      logFeed('Master long press mirrored');
-    } else {
-      socket.emit('adb_tap', { xPct: endCoords.xPct, yPct: endCoords.yPct });
-      logFeed(`Tap (${Math.round(endCoords.xPct)}%, ${Math.round(endCoords.yPct)}%)`);
-    }
-  });
-
-  masterStudioViewportEl.addEventListener('pointercancel', () => { modalPointerStart = null; clearModalPress(); });
-  masterStudioViewportEl.addEventListener('pointerleave', () => { if (!modalPointerStart) clearModalPress(); });
-
-  masterStudioViewportEl.addEventListener('wheel', (e) => {
-    if (!masterAdbSerial) return;
-    e.preventDefault();
-    const swipeDown = e.deltaY < 0;
-    socket.emit('adb_swipe', {
-      x1Pct: 50, y1Pct: swipeDown ? 35 : 70,
-      x2Pct: 50, y2Pct: swipeDown ? 70 : 35,
-      durationMs: 200
-    });
-  }, { passive: false });
-
-  masterStudioViewportEl.addEventListener('mousemove', (e) => {
-    if (!masterAdbSerial || !isFollowMouseEnabled) return;
-    const rect = masterStudioViewportEl.getBoundingClientRect();
-    scheduleCursorUpdate(
-      ((e.clientX - rect.left) / rect.width) * 100,
-      ((e.clientY - rect.top) / rect.height) * 100
-    );
-  });
-
-  masterStudioViewportEl.addEventListener('mouseleave', () => {
-    document.querySelectorAll('.ghost-cursor').forEach(c => c.classList.remove('visible'));
+if (modalRotateBtn) {
+  modalRotateBtn.addEventListener('click', () => {
+    const targets = getMirrorTargets();
+    socket.emit('adb_rotate', { targetSerials: targets });
+    logFeed(`Sent Rotate command to ${targets.length} phone(s)`);
   });
 }
 
@@ -895,27 +1180,181 @@ document.querySelectorAll('.modal-adb-key').forEach(btn => {
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const keyCode = parseInt(btn.getAttribute('data-key'), 10);
-    socket.emit('adb_key', { keyCode });
+    const targets = getMirrorTargets();
+    socket.emit('adb_key', { keyCode, targetSerials: targets });
     const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : keyCode === 187 ? 'Apps' : keyCode === 224 ? 'Wake' : 'Enter';
-    logFeed(`Sent [${keyName}] to all phones`);
+    logFeed(`Sent [${keyName}] to ${targets.length} phone(s)`);
   });
 });
 
-// ── 7. Quick Text, Action Buttons & Targeted Send ───────────────────────────
+// Mirror Settings Dialog
+function applyStreamPresetToSliders(preset) {
+  const presets = {
+    smooth: { masterMaxSize: 960, masterMaxFps: 60, slaveMaxSize: 480, slaveMaxFps: 30 },
+    ultra: { masterMaxSize: 1080, masterMaxFps: 60, slaveMaxSize: 640, slaveMaxFps: 45 },
+    farm20: { masterMaxSize: 720, masterMaxFps: 45, slaveMaxSize: 360, slaveMaxFps: 20 }
+  };
+  const cfg = presets[preset];
+  if (!cfg) return;
+  if (masterResSliderEl) { masterResSliderEl.value = cfg.masterMaxSize; syncMasterResSlider?.(); }
+  if (masterFpsSliderEl) { masterFpsSliderEl.value = cfg.masterMaxFps; syncMasterFpsSlider?.(); }
+  if (slaveResSliderEl) { slaveResSliderEl.value = cfg.slaveMaxSize; syncSlaveResSlider?.(); }
+  if (slaveFpsSliderEl) { slaveFpsSliderEl.value = cfg.slaveMaxFps; syncSlaveFpsSlider?.(); }
+}
+
+if (openSettingsBtn && mirrorSettingsDialogEl) {
+  openSettingsBtn.addEventListener('click', () => {
+    if (!mirrorSettingsDialogEl.open) mirrorSettingsDialogEl.showModal();
+  });
+}
+if (closeSettingsDialogBtn && mirrorSettingsDialogEl) {
+  closeSettingsDialogBtn.addEventListener('click', () => mirrorSettingsDialogEl.close());
+}
+
+document.querySelectorAll('.preset-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    applyStreamPresetToSliders(btn.getAttribute('data-preset'));
+  });
+});
+
+if (applyStreamSettingsBtn) {
+  applyStreamSettingsBtn.addEventListener('click', () => {
+    const masterMaxSize = parseInt(masterResSliderEl?.value || '960', 10);
+    const masterMaxFps = parseInt(masterFpsSliderEl?.value || '60', 10);
+    const slaveMaxSize = parseInt(slaveResSliderEl?.value || '480', 10);
+    const slaveMaxFps = parseInt(slaveFpsSliderEl?.value || '30', 10);
+
+    socket.emit('adb_stream_config', {
+      masterMaxSize,
+      masterMaxFps,
+      masterBitRate: masterMaxSize >= 1080 ? 7000000 : 4500000,
+      slaveMaxSize,
+      slaveMaxFps,
+      slaveBitRate: slaveMaxSize >= 600 ? 1800000 : 1000000
+    });
+    logFeed(`Applied stream settings: Master ${masterMaxSize}p@${masterMaxFps}fps, Slaves ${slaveMaxSize}p@${slaveMaxFps}fps`);
+    mirrorSettingsDialogEl?.close();
+  });
+}
+
+if (connectWifiBtn && wifiIpInputEl) {
+  connectWifiBtn.addEventListener('click', () => {
+    const addr = wifiIpInputEl.value.trim();
+    if (!addr) return;
+    logFeed(`Connecting Wi-Fi ADB ${addr}...`);
+    socket.emit('adb_connect_tcp', { address: addr });
+  });
+}
+
+// Fault Diagnostics Dialog
+function runFaultDiagnostics() {
+  if (faultReportBodyEl) {
+    faultReportBodyEl.innerHTML = '<p class="field-hint">Checking USB, ADB daemon, scrcpy video and touch sockets...</p>';
+  }
+  if (faultDialogEl && !faultDialogEl.open) faultDialogEl.showModal();
+  socket.emit('adb_fault_check');
+}
+
+if (faultCheckBtn) faultCheckBtn.addEventListener('click', runFaultDiagnostics);
+if (reRunFaultBtn) reRunFaultBtn.addEventListener('click', runFaultDiagnostics);
+if (closeFaultDialogBtn && faultDialogEl) closeFaultDialogBtn.addEventListener('click', () => faultDialogEl.close());
+
+// ── 9. Toolbar, Filters, Batch File/APK & Targeted Send ──────────────────────
+document.querySelectorAll('.pill-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.pill-btn').forEach(b => b.classList.remove('is-active'));
+    btn.classList.add('is-active');
+    activeFilter = btn.getAttribute('data-filter') || 'all';
+    renderAndroidGrid(true);
+  });
+});
+
+if (selectAllBtn) {
+  selectAllBtn.addEventListener('click', () => {
+    userTouchedSelection = true;
+    for (const serial of getFilteredSerials()) selectedSerials.add(serial);
+    updateCardMetadataInPlace();
+    logFeed(`Selected ${selectedSerials.size} device(s) for mirroring`);
+  });
+}
+
+if (deselectAllBtn) {
+  deselectAllBtn.addEventListener('click', () => {
+    userTouchedSelection = true;
+    selectedSerials.clear();
+    updateCardMetadataInPlace();
+    logFeed('Cleared selection (Master controls itself until phones are selected)');
+  });
+}
+
+if (screenPowerBtn) {
+  screenPowerBtn.addEventListener('click', () => {
+    const targets = getBatchActionTargets();
+    if (targets.length === 0) return;
+    isPhysicalScreenOff = !isPhysicalScreenOff;
+    socket.emit('adb_screen_power', { on: !isPhysicalScreenOff, targetSerials: targets });
+    screenPowerBtn.classList.toggle('is-active', isPhysicalScreenOff);
+    if (screenPowerLabelEl) screenPowerLabelEl.textContent = isPhysicalScreenOff ? 'Screen On' : 'Screen Off';
+    logFeed(isPhysicalScreenOff
+      ? `Physical screens turned OFF (saving battery) on ${targets.length} phone(s)`
+      : `Physical screens restored ON on ${targets.length} phone(s)`);
+  });
+}
+
+if (installApkBtn) {
+  installApkBtn.addEventListener('click', async () => {
+    const targets = getBatchActionTargets();
+    if (targets.length === 0) return alert('No USB phones connected.');
+    let filePath = null;
+    if (window.desktopAPI?.pickFile) {
+      filePath = await window.desktopAPI.pickFile({
+        title: 'Select Android APK to Install',
+        filters: [{ name: 'Android Package', extensions: ['apk'] }]
+      });
+    } else {
+      filePath = window.prompt('Enter full path to .apk file:');
+    }
+    if (!filePath) return;
+    logFeed(`Installing APK across ${targets.length} phone(s)...`);
+    socket.emit('adb_install_apk', { filePath, targetSerials: targets });
+  });
+}
+
+if (pushFileBtn) {
+  pushFileBtn.addEventListener('click', async () => {
+    const targets = getBatchActionTargets();
+    if (targets.length === 0) return alert('No USB phones connected.');
+    let filePath = null;
+    if (window.desktopAPI?.pickFile) {
+      filePath = await window.desktopAPI.pickFile({
+        title: 'Select File to Send to Phones (/sdcard/Download)',
+        filters: [{ name: 'All Files', extensions: ['*'] }]
+      });
+    } else {
+      filePath = window.prompt('Enter full file path to push:');
+    }
+    if (!filePath) return;
+    logFeed(`Pushing file to ${targets.length} phone(s)...`);
+    socket.emit('adb_push_file', { filePath, remoteDir: '/sdcard/Download', targetSerials: targets });
+  });
+}
+
 function sendQuickAndroidText(inputEl, pressEnter = false) {
   if (!inputEl) return;
   const text = inputEl.value.trim();
   if (!text) return;
-  if (adbDevices.size === 0) {
+  const targets = getBatchActionTargets();
+  if (targets.length === 0) {
     alert('No USB phones connected');
     return;
   }
-  socket.emit('adb_text', { text });
+  socket.emit('adb_text', { text, targetSerials: targets });
   if (pressEnter) {
-    const delayMs = Math.max(300, Math.min(2000, text.length * 35));
-    setTimeout(() => socket.emit('adb_key', { keyCode: 66 }), delayMs);
+    setTimeout(() => socket.emit('adb_key', { keyCode: 66, targetSerials: targets }), 90);
   }
-  logFeed(`Sent text to ${adbDevices.size} phone(s)${pressEnter ? ' + Enter' : ''}`);
+  logFeed(`Sent text to ${targets.length} phone(s)${pressEnter ? ' + Enter' : ''}`);
   inputEl.value = '';
 }
 
@@ -938,32 +1377,30 @@ if (modalQuickInputEl) {
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-
-  if (e.key === 'Escape') {
-    if (isMasterModalOpen) closeMasterStudio();
-    return;
-  }
-
+  if (mirrorSettingsDialogEl?.open || faultDialogEl?.open) return;
   if (!masterAdbSerial) return;
+
+  const targets = getMirrorTargets();
   if (e.key.length === 1) {
-    socket.emit('adb_text', { text: e.key });
+    socket.emit('adb_text', { text: e.key, targetSerials: targets });
   } else if (e.key === 'Backspace') {
-    socket.emit('adb_key', { keyCode: 67 });
+    socket.emit('adb_key', { keyCode: 67, targetSerials: targets });
   } else if (e.key === 'Enter') {
-    socket.emit('adb_key', { keyCode: 66 });
+    socket.emit('adb_key', { keyCode: 66, targetSerials: targets });
   }
 });
 
 function triggerSystemRefresh() {
-  logFeed('Refreshing ADB and restarting all device streams...');
-  lastAdbBinaryFrames.clear();
+  logFeed('Refreshing ADB and restarting H.264 streams...');
   lastAdbScreenshots.clear();
+  for (const r of videoRenderers.values()) r.destroy();
+  videoRenderers.clear();
   socket.emit('adb_refresh');
 }
 
 if (scanAdbBtn) {
   scanAdbBtn.addEventListener('click', () => {
-    logFeed('Scanning connected USB phones...');
+    logFeed('Scanning connected USB & Wi-Fi phones...');
     socket.emit('adb_scan');
   });
 }
@@ -971,36 +1408,34 @@ if (refreshFleetBtn) refreshFleetBtn.addEventListener('click', triggerSystemRefr
 if (modalRefreshBtn) modalRefreshBtn.addEventListener('click', triggerSystemRefresh);
 if (wakeAdbBtn) {
   wakeAdbBtn.addEventListener('click', () => {
-    logFeed('Waking all screens...');
-    socket.emit('adb_wake_all');
+    const targets = getBatchActionTargets();
+    logFeed(`Waking ${targets.length} screen(s)...`);
+    socket.emit('adb_wake_all', { targetSerials: targets });
   });
 }
 if (homeAdbBtn) {
   homeAdbBtn.addEventListener('click', () => {
-    logFeed('Sending Home key to all phones...');
-    socket.emit('adb_key', { keyCode: 3 });
+    const targets = getBatchActionTargets();
+    logFeed(`Sending Home key to ${targets.length} phone(s)...`);
+    socket.emit('adb_key', { keyCode: 3, targetSerials: targets });
   });
 }
 if (launchWaBtn) {
   launchWaBtn.addEventListener('click', () => {
-    logFeed('Opening WhatsApp on all connected phones...');
-    socket.emit('adb_launch_wa');
+    const targets = getBatchActionTargets();
+    logFeed(`Opening WhatsApp on ${targets.length} phone(s)...`);
+    socket.emit('adb_launch_wa', { targetSerials: targets });
   });
 }
 
 if (fireBroadcastBtn) {
   fireBroadcastBtn.addEventListener('click', () => {
     const message = broadcastMessageInput ? broadcastMessageInput.value.trim() : '';
-    const target  = targetRecipientInput  ? targetRecipientInput.value.trim()  : '';
+    const target = targetRecipientInput ? targetRecipientInput.value.trim() : '';
+    const targets = getBatchActionTargets();
 
-    if (!message) {
-      alert('Enter a message to send.');
-      return;
-    }
-    if (adbDevices.size === 0) {
-      alert('No USB phones connected.');
-      return;
-    }
+    if (!message) return alert('Enter a message to send.');
+    if (targets.length === 0) return alert('No USB phones connected.');
 
     const minDelay = minJitterInput ? parseFloat(minJitterInput.value) * 1000 : 1000;
     const maxDelay = maxJitterInput ? parseFloat(maxJitterInput.value) * 1000 : 2500;
@@ -1008,18 +1443,19 @@ if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = true;
     const span = fireBroadcastBtn.querySelector('span');
     if (span) span.textContent = 'Sending...';
-    logFeed(`Dispatching to ${target || 'active chats'} from ${adbDevices.size} phone(s)...`);
+    logFeed(`Dispatching to ${target || 'active chats'} from ${targets.length} phone(s)...`);
 
-    socket.emit('adb_broadcast', { target, message, minDelay, maxDelay, autoSend: true });
+    socket.emit('adb_broadcast', { target, message, minDelay, maxDelay, autoSend: true, targetSerials: targets });
   });
 }
 
-// ── 8. Socket.io Listeners ──────────────────────────────────────────────────
+// ── 10. Socket.io Real-Time Listeners ────────────────────────────────────────
 socket.on('connect', () => {
   if (networkStatusBadgeEl) {
     networkStatusBadgeEl.textContent = 'Ready';
     networkStatusBadgeEl.classList.add('is-online');
   }
+  socket.emit('adb_request_sync');
 });
 
 socket.on('disconnect', () => {
@@ -1029,104 +1465,153 @@ socket.on('disconnect', () => {
   }
 });
 
-socket.on('initial_state', ({ adbDevices: initialAdb }) => {
+function renderDiagnosticsBanner(issues) {
+  if (!diagBannerEl || !diagBannerTextEl) return;
+  if (!Array.isArray(issues) || issues.length === 0) {
+    diagBannerEl.style.display = 'none';
+    return;
+  }
+  const summary = issues.map(i => `${i.serial} (${i.state}): ${i.message}`).join(' | ');
+  diagBannerTextEl.textContent = summary;
+  diagBannerEl.style.display = 'flex';
+}
+
+socket.on('initial_state', ({ adbDevices: initialAdb, adbStreamConfig, adbDiagnostics }) => {
   adbDevices.clear();
   if (initialAdb) initialAdb.forEach(d => adbDevices.set(d.serial, d));
-  renderAndroidGrid();
+  if (adbStreamConfig) {
+    if (masterResSliderEl) { masterResSliderEl.value = adbStreamConfig.masterMaxSize; syncMasterResSlider?.(); }
+    if (masterFpsSliderEl) { masterFpsSliderEl.value = adbStreamConfig.masterMaxFps; syncMasterFpsSlider?.(); }
+    if (slaveResSliderEl) { slaveResSliderEl.value = adbStreamConfig.slaveMaxSize; syncSlaveResSlider?.(); }
+    if (slaveFpsSliderEl) { slaveFpsSliderEl.value = adbStreamConfig.slaveMaxFps; syncSlaveFpsSlider?.(); }
+  }
+  renderDiagnosticsBanner(adbDiagnostics);
+  renderAndroidGrid(true);
   logFeed(`Ready. ${adbDevices.size} USB device(s) connected.`);
 });
 
 socket.on('adb_devices_update', (devices) => {
+  const newSerials = new Set(devices.map(d => d.serial));
+  for (const [serial, renderer] of videoRenderers) {
+    if (!newSerials.has(serial)) {
+      renderer.destroy();
+      videoRenderers.delete(serial);
+    }
+  }
+  for (const serial of lastAdbScreenshots.keys()) {
+    if (!newSerials.has(serial)) lastAdbScreenshots.delete(serial);
+  }
+
   adbDevices.clear();
   devices.forEach(d => adbDevices.set(d.serial, d));
-  for (const serial of lastAdbScreenshots.keys()) {
-    if (!adbDevices.has(serial)) lastAdbScreenshots.delete(serial);
-  }
-  for (const serial of lastAdbBinaryFrames.keys()) {
-    if (!adbDevices.has(serial)) lastAdbBinaryFrames.delete(serial);
-  }
-  renderAndroidGrid();
-  logFeed(`Synced ${adbDevices.size} connected phone(s).`);
+  renderAndroidGrid(false);
+});
+
+socket.on('adb_diagnostics', (issues) => {
+  renderDiagnosticsBanner(issues);
+});
+
+socket.on('adb_device_fault', ({ serial, message }) => {
+  const dev = adbDevices.get(serial);
+  if (dev) dev.fault = { message };
+  updateCardMetadataInPlace();
+  logFeed(`Device alert [${serial}]: ${message}`);
+});
+
+socket.on('adb_connect_result', (res) => {
+  logFeed(res.message || (res.success ? 'Wi-Fi device connected.' : 'Connection failed.'));
 });
 
 socket.on('adb_master_changed', ({ masterSerial }) => {
   if (masterSerial && adbDevices.has(masterSerial) && masterAdbSerial !== masterSerial) {
     masterAdbSerial = masterSerial;
-    renderAndroidGrid();
+    renderAndroidGrid(true);
   }
 });
 
-const pendingAdbFrames = new Map();
-const pendingBinaryFrames = new Map();
-let adbFrameRafPending = false;
-let binaryFrameRafPending = false;
+socket.on('adb_stream_config', (cfg) => {
+  if (!cfg) return;
+  if (masterResSliderEl) { masterResSliderEl.value = cfg.masterMaxSize; syncMasterResSlider?.(); }
+  if (masterFpsSliderEl) { masterFpsSliderEl.value = cfg.masterMaxFps; syncMasterFpsSlider?.(); }
+  if (slaveResSliderEl) { slaveResSliderEl.value = cfg.slaveMaxSize; syncSlaveResSlider?.(); }
+  if (slaveFpsSliderEl) { slaveFpsSliderEl.value = cfg.slaveMaxFps; syncSlaveFpsSlider?.(); }
+});
 
-socket.on('adb_frame', ({ serial, data }) => {
-  lastAdbBinaryFrames.set(serial, data);
-  pendingBinaryFrames.set(serial, data);
-
-  if (!binaryFrameRafPending) {
-    binaryFrameRafPending = true;
-    requestAnimationFrame(() => {
-      binaryFrameRafPending = false;
-      for (const [s, buf] of pendingBinaryFrames) {
-        const canvas = document.getElementById(`adb-canvas-${s}`);
-        const img = document.getElementById(`adb-screen-${s}`);
-        const placeholder = document.getElementById(`adb-placeholder-${s}`);
-
-        if (canvas) {
-          canvas.style.display = 'block';
-          if (img) img.style.display = 'none';
-          if (placeholder) placeholder.style.display = 'none';
-          drawJpegBufferToCanvas(canvas, buf);
-        }
-
-        if (s === masterAdbSerial && isMasterModalOpen && masterStudioCanvasEl) {
-          masterStudioCanvasEl.style.display = 'block';
-          if (masterStudioScreenEl) masterStudioScreenEl.style.display = 'none';
-          if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
-          drawJpegBufferToCanvas(masterStudioCanvasEl, buf);
-        }
-      }
-      pendingBinaryFrames.clear();
-    });
-  }
+socket.on('adb_h264', (pkt) => {
+  if (!pkt || !pkt.serial || !pkt.data) return;
+  getOrCreateRenderer(pkt.serial).pushPacket(pkt);
 });
 
 socket.on('adb_screenshot', ({ serial, screenshot }) => {
+  // Snapshot fallback only renders if H.264 stream hasn't started yet
+  const renderer = videoRenderers.get(serial);
+  if (renderer && renderer.width > 0) return;
+
   lastAdbScreenshots.set(serial, screenshot);
-  pendingAdbFrames.set(serial, screenshot);
-
-  if (!adbFrameRafPending) {
-    adbFrameRafPending = true;
-    requestAnimationFrame(() => {
-      adbFrameRafPending = false;
-      for (const [s, frame] of pendingAdbFrames) {
-        const canvas = document.getElementById(`adb-canvas-${s}`);
-        const img = document.getElementById(`adb-screen-${s}`);
-        const placeholder = document.getElementById(`adb-placeholder-${s}`);
-
-        if (img) {
-          img.src = frame;
-          img.style.display = 'block';
-          if (canvas) canvas.style.display = 'none';
-          if (placeholder) placeholder.style.display = 'none';
-        }
-
-        if (s === masterAdbSerial && isMasterModalOpen && masterStudioScreenEl) {
-          masterStudioScreenEl.src = frame;
-          masterStudioScreenEl.style.display = 'block';
-          if (masterStudioCanvasEl) masterStudioCanvasEl.style.display = 'none';
-          if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
-        }
-      }
-      pendingAdbFrames.clear();
-    });
+  const canvas = document.getElementById(`adb-canvas-${serial}`);
+  const img = document.getElementById(`adb-screen-${serial}`);
+  const placeholder = document.getElementById(`adb-placeholder-${serial}`);
+  if (img) {
+    img.src = screenshot;
+    img.style.display = 'block';
+    if (canvas) canvas.style.display = 'none';
+    if (placeholder) placeholder.style.display = 'none';
+  }
+  if (serial === masterAdbSerial && masterStudioModalEl?.open && masterStudioScreenEl) {
+    masterStudioScreenEl.src = screenshot;
+    masterStudioScreenEl.style.display = 'block';
+    if (masterStudioCanvasEl) masterStudioCanvasEl.style.display = 'none';
+    if (masterStudioPlaceholderEl) masterStudioPlaceholderEl.style.display = 'none';
   }
 });
 
+socket.on('adb_fault_report', (report) => {
+  if (!faultReportBodyEl || !report) return;
+  const rows = [];
+  rows.push(`
+    <div class="fault-item">
+      <div class="fault-item-top">
+        <span>Core Engine</span>
+        <span class="${report.hasScrcpy ? 'fault-ok' : 'fault-bad'}">${report.hasScrcpy ? 'H.264 Ready' : 'Missing scrcpy-server'}</span>
+      </div>
+      <div class="field-hint">ADB: ${escapeHtml(report.adbBinary)}</div>
+    </div>
+  `);
+
+  (report.pendingProblems || []).forEach(p => {
+    rows.push(`
+      <div class="fault-item">
+        <div class="fault-item-top">
+          <span>${escapeHtml(p.serial)}</span>
+          <span class="fault-warn">${escapeHtml(p.state.toUpperCase())}</span>
+        </div>
+        <div>${escapeHtml(p.message)}</div>
+      </div>
+    `);
+  });
+
+  (report.devices || []).forEach(d => {
+    const cls = d.status === 'optimal' ? 'fault-ok' : d.status === 'fault' ? 'fault-bad' : 'fault-warn';
+    rows.push(`
+      <div class="fault-item">
+        <div class="fault-item-top">
+          <span>${escapeHtml(d.model)} (${escapeHtml(d.serial)})</span>
+          <span class="${cls}">${escapeHtml(d.status.toUpperCase())} (${escapeHtml(d.fpsRes)})</span>
+        </div>
+        <div class="field-hint">${escapeHtml(d.fault)}</div>
+      </div>
+    `);
+  });
+
+  if (report.devices?.length === 0 && report.pendingProblems?.length === 0) {
+    rows.push('<p class="field-hint">No USB/Wi-Fi Android devices attached.</p>');
+  }
+
+  faultReportBodyEl.innerHTML = rows.join('');
+});
+
 socket.on('action_started', (data) => {
-  logFeed(`Dispatching to ${data.target} (${data.total} phone(s))...`);
+  logFeed(`Running ${data.type || 'task'} on ${data.target} (${data.total} phone(s))...`);
 });
 
 socket.on('action_progress', (data) => {
@@ -1137,9 +1622,9 @@ socket.on('action_completed', () => {
   if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = false;
     const span = fireBroadcastBtn.querySelector('span');
-    if (span) span.textContent = 'Send to All';
+    if (span) span.textContent = 'Send to Selected';
   }
-  logFeed('Dispatch completed across all phones.');
+  logFeed('Batch action completed.');
 });
 
 socket.on('operation_error', (data) => {
@@ -1148,6 +1633,6 @@ socket.on('operation_error', (data) => {
   if (fireBroadcastBtn) {
     fireBroadcastBtn.disabled = false;
     const span = fireBroadcastBtn.querySelector('span');
-    if (span) span.textContent = 'Send to All';
+    if (span) span.textContent = 'Send to Selected';
   }
 });

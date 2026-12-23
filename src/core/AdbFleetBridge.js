@@ -1,20 +1,48 @@
 import { execFile, spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { AntiBanGuard } from './AntiBanGuard.js';
-import { ScrcpyDeviceStream } from './ScrcpyStream.js';
+import { ScrcpyDeviceStream, TOUCH_ACTION } from './ScrcpyStream.js';
 import { resolveAdbBinary, resolveFfmpegBinary } from './BinaryResolver.js';
 
 const execFileAsync = promisify(execFile);
 
-// Standard emulator ADB ports: BlueStacks (5555, 5565...), LDPlayer, Nox
-const COMMON_EMULATOR_PORTS = [5555, 5565, 5575, 5585, 5595, 5605, 5615, 5625, 62001, 21503];
+const COMMON_EMULATOR_PORTS = [5555, 5565, 5575, 5585, 5595, 62001, 21503];
 const MAX_CONCURRENT_CAPTURES = 6;
 const SCRCPY_BASE_PORT = 27200;
 
-/**
- * Runs async tasks over items with a strict bounded worker pool.
- */
+export const STREAM_PRESETS = {
+  smooth: {
+    name: 'Smooth 60fps',
+    masterMaxSize: 960,
+    masterMaxFps: 60,
+    masterBitRate: 5000000,
+    slaveMaxSize: 480,
+    slaveMaxFps: 30,
+    slaveBitRate: 1200000
+  },
+  ultra: {
+    name: 'HD Quality',
+    masterMaxSize: 1080,
+    masterMaxFps: 60,
+    masterBitRate: 7000000,
+    slaveMaxSize: 640,
+    slaveMaxFps: 45,
+    slaveBitRate: 2000000
+  },
+  farm20: {
+    name: '20-Phone Low-CPU',
+    masterMaxSize: 720,
+    masterMaxFps: 45,
+    masterBitRate: 3000000,
+    slaveMaxSize: 360,
+    slaveMaxFps: 20,
+    slaveBitRate: 700000
+  }
+};
+
 async function runWithConcurrency(items, limit, worker) {
   if (!items || items.length === 0) return;
   let index = 0;
@@ -34,7 +62,8 @@ export class AdbFleetBridge extends EventEmitter {
     this.adbExe = options.adbExe || this.resolveAdbBinary();
     this.ffmpegExe = options.ffmpegExe || resolveFfmpegBinary();
     this.hasFfmpeg = false;
-    this.devices = new Map(); // serial -> { serial, model, resolution, connectionType, status, isCapturing }
+    this.devices = new Map();
+    this.pendingDiagnostics = [];
     this.masterSerial = null;
     this.streamInterval = null;
     this.isStreaming = false;
@@ -45,20 +74,21 @@ export class AdbFleetBridge extends EventEmitter {
     this.captureWaiters = [];
     this.daemonStarted = false;
     this.scrcpyStreams = new Map();
-    this.scrcpyRetryAfter = new Map(); // serial -> timestamp
-    this.shellProcs = new Map(); // serial -> persistent `adb shell` child_process
+    this.scrcpyRetryAfter = new Map();
+    this.shellProcs = new Map();
     this.usePersistentShell = !options.skipInit && this.adbExe !== 'mock-adb';
     this.nextScrcpyPort = SCRCPY_BASE_PORT;
     this.hasScrcpy = !options.disableScrcpy && Boolean(ScrcpyDeviceStream.findServerBinary());
+    this.streamConfig = { ...STREAM_PRESETS.smooth };
 
     if (!options.skipInit) {
       this._checkFfmpeg();
       console.log(`[AdbFleetBridge] Initialized ADB bridge using binary: ${this.adbExe}`);
 
-      // Auto-scan every 30s to detect newly plugged/unplugged USB devices
+      // Background USB auto-scan every 15s (without stalling on emulator TCP ports)
       this.autoScanInterval = setInterval(() => {
         this.scanDevices(false, false).catch(() => {});
-      }, 30000);
+      }, 15000);
     }
   }
 
@@ -66,23 +96,15 @@ export class AdbFleetBridge extends EventEmitter {
     try {
       await execFileAsync(this.ffmpegExe, ['-version'], { timeout: 2500, windowsHide: true });
       this.hasFfmpeg = true;
-      console.log(`[AdbFleetBridge] FFmpeg detected (${this.ffmpegExe}) — stream compression enabled`);
     } catch {
       this.hasFfmpeg = false;
-      console.log('[AdbFleetBridge] FFmpeg not found — falling back to raw PNG screencap');
     }
   }
 
-  /**
-   * Resolves available ADB executable path (Bundled Desktop, Platform-Tools, or BlueStacks)
-   */
   resolveAdbBinary() {
     return resolveAdbBinary();
   }
 
-  /**
-   * Runs an ADB command safely using spawn (no shell escaping issues).
-   */
   _runAdbArgs(args, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
       const child = spawn(this.adbExe, args, { windowsHide: true });
@@ -110,7 +132,7 @@ export class AdbFleetBridge extends EventEmitter {
   }
 
   /**
-   * Parses `adb devices -l` output into device descriptors.
+   * Parses `adb devices -l` output into online device descriptors.
    */
   static parseDeviceLines(stdout) {
     const lines = String(stdout || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -132,34 +154,57 @@ export class AdbFleetBridge extends EventEmitter {
     return parsed;
   }
 
+  /**
+   * Extracts unauthorized/offline USB devices so the UI can warn the user clearly.
+   */
+  static parseProblemLines(stdout) {
+    const lines = String(stdout || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const issues = [];
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      const parts = line.split(/\s+/);
+      const serial = parts[0];
+      const state = parts[1];
+      if (!serial || !state) continue;
+      if (state === 'unauthorized' || state === 'offline') {
+        issues.push({
+          serial,
+          state,
+          message: state === 'unauthorized'
+            ? 'Unlock phone and tap "Allow USB Debugging (Always allow)".'
+            : 'Device offline — replug USB cable or run Refresh.'
+        });
+      }
+    }
+    return issues;
+  }
+
   async ensureAdbDaemon() {
     if (this.daemonStarted) return;
     try {
       await this._runAdbArgs(['start-server'], 15000);
       this.daemonStarted = true;
     } catch {
-      // Ignore if start-server failed; devices -l will still attempt or report clean error
+      // ignore; subsequent scan still runs
     }
   }
 
-  /**
-   * Scans USB devices and optionally probes localhost emulator ports in parallel.
-   * Only emits `devices_updated` when the fleet changes or `forceEmit` is true.
-   */
   async scanDevices(probeEmulators = true, forceEmit = true) {
     await this.ensureAdbDaemon();
 
     if (probeEmulators) {
       await Promise.all(
         COMMON_EMULATOR_PORTS.map((port) =>
-          this._runAdbArgs(['connect', `127.0.0.1:${port}`], 700).catch(() => {})
+          this._runAdbArgs(['connect', `127.0.0.1:${port}`], 600).catch(() => {})
         )
       );
     }
 
     try {
       const outBuf = await this._runAdbArgs(['devices', '-l'], 10000);
-      const parsedDevices = AdbFleetBridge.parseDeviceLines(outBuf.toString('utf8'));
+      const rawOut = outBuf.toString('utf8');
+      const parsedDevices = AdbFleetBridge.parseDeviceLines(rawOut);
+      this.pendingDiagnostics = AdbFleetBridge.parseProblemLines(rawOut);
       const foundSerials = new Set();
       let changed = false;
 
@@ -179,6 +224,9 @@ export class AdbFleetBridge extends EventEmitter {
             status: 'online',
             type: 'android',
             isCapturing: false,
+            streamMode: this.hasScrcpy ? 'connecting' : 'snapshot',
+            controlReady: false,
+            fault: null,
             connectedAt: Date.now()
           };
 
@@ -189,7 +237,6 @@ export class AdbFleetBridge extends EventEmitter {
         }
       }
 
-      // Clean up disconnected devices
       for (const [serial] of this.devices) {
         if (!foundSerials.has(serial)) {
           this._stopScrcpyStream(serial);
@@ -206,7 +253,6 @@ export class AdbFleetBridge extends EventEmitter {
         this.scrcpyRetryAfter.clear();
       }
 
-      // Auto-elect Master if none set
       if (!this.masterSerial || !this.devices.has(this.masterSerial)) {
         const remaining = Array.from(this.devices.keys());
         const nextMaster = remaining.length > 0 ? remaining[0] : null;
@@ -219,7 +265,18 @@ export class AdbFleetBridge extends EventEmitter {
       const all = this.getAllDevices();
       if (changed || forceEmit) {
         this.emit('devices_updated', all);
+        this.emit('diagnostics_updated', this.pendingDiagnostics);
       }
+
+      if (this.isStreaming && this.hasScrcpy) {
+        for (const dev of all) {
+          const retryAt = this.scrcpyRetryAfter.get(dev.serial) || 0;
+          if (!this.scrcpyStreams.has(dev.serial) && Date.now() >= retryAt) {
+            this._startScrcpyStream(dev.serial);
+          }
+        }
+      }
+
       return all;
     } catch (err) {
       console.error('[AdbFleetBridge] Error scanning ADB devices:', err.message);
@@ -227,9 +284,6 @@ export class AdbFleetBridge extends EventEmitter {
     }
   }
 
-  /**
-   * Connects an Android phone over Wi-Fi / TCP (e.g. 192.168.1.50:5555)
-   */
   async connectTcpDevice(address) {
     const cleaned = String(address || '').trim();
     if (!/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(cleaned)) {
@@ -239,7 +293,11 @@ export class AdbFleetBridge extends EventEmitter {
     const out = await this._runAdbArgs(['connect', target], 5000);
     const msg = out.toString('utf8').trim();
     const devices = await this.scanDevices(false, true);
-    return { success: !msg.toLowerCase().includes('unable') && !msg.toLowerCase().includes('failed'), message: msg, devices };
+    return {
+      success: !msg.toLowerCase().includes('unable') && !msg.toLowerCase().includes('failed'),
+      message: msg,
+      devices
+    };
   }
 
   setMaster(serial) {
@@ -248,9 +306,8 @@ export class AdbFleetBridge extends EventEmitter {
     this.masterSerial = serial;
     this.emit('master_changed', serial);
     this.emit('devices_updated', this.getAllDevices());
-    console.log(`[AdbFleetBridge] Master Android device set to: ${serial}`);
 
-    if (this.isStreaming && prevMaster !== serial && this.hasScrcpy && this.hasFfmpeg) {
+    if (this.isStreaming && prevMaster !== serial && this.hasScrcpy) {
       if (prevMaster && this.devices.has(prevMaster)) {
         this._stopScrcpyStream(prevMaster);
         this._startScrcpyStream(prevMaster);
@@ -262,6 +319,42 @@ export class AdbFleetBridge extends EventEmitter {
 
   getMaster() {
     return this.masterSerial;
+  }
+
+  getStreamConfig() {
+    return { ...this.streamConfig };
+  }
+
+  async setStreamConfig(patch = {}) {
+    if (patch.preset && STREAM_PRESETS[patch.preset]) {
+      this.streamConfig = { ...STREAM_PRESETS[patch.preset] };
+    } else {
+      const clamp = (v, min, max, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+      };
+      this.streamConfig = {
+        name: 'Custom',
+        masterMaxSize: clamp(patch.masterMaxSize, 480, 1440, this.streamConfig.masterMaxSize),
+        masterMaxFps: clamp(patch.masterMaxFps, 15, 60, this.streamConfig.masterMaxFps),
+        masterBitRate: clamp(patch.masterBitRate, 1000000, 12000000, this.streamConfig.masterBitRate),
+        slaveMaxSize: clamp(patch.slaveMaxSize, 240, 960, this.streamConfig.slaveMaxSize),
+        slaveMaxFps: clamp(patch.slaveMaxFps, 10, 60, this.streamConfig.slaveMaxFps),
+        slaveBitRate: clamp(patch.slaveBitRate, 400000, 6000000, this.streamConfig.slaveBitRate)
+      };
+    }
+
+    this.emit('stream_config_updated', this.getStreamConfig());
+    if (this.isStreaming && this.hasScrcpy) {
+      for (const serial of Array.from(this.scrcpyStreams.keys())) {
+        this._stopScrcpyStream(serial);
+      }
+      this.scrcpyRetryAfter.clear();
+      for (const serial of this.devices.keys()) {
+        this._startScrcpyStream(serial);
+      }
+    }
+    return this.getStreamConfig();
   }
 
   async fetchDeviceModel(serial) {
@@ -281,21 +374,28 @@ export class AdbFleetBridge extends EventEmitter {
       if (match) {
         return { width: parseInt(match[1], 10), height: parseInt(match[2], 10) };
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
     return { width: 1080, height: 1920 };
   }
 
-  _pctToCoords(dev, xPct, yPct) {
-    const width = dev?.resolution?.width || 1080;
-    const height = dev?.resolution?.height || 1920;
+  _pctToCoords(dev, xPct, yPct, overrideW = null, overrideH = null) {
+    const width = overrideW || dev?.resolution?.width || 1080;
+    const height = overrideH || dev?.resolution?.height || 1920;
     const nx = Number.isFinite(Number(xPct)) ? Number(xPct) : 50;
     const ny = Number.isFinite(Number(yPct)) ? Number(yPct) : 50;
     return {
       x: Math.max(0, Math.min(width - 1, Math.round((nx / 100) * width))),
-      y: Math.max(0, Math.min(height - 1, Math.round((ny / 100) * height)))
+      y: Math.max(0, Math.min(height - 1, Math.round((ny / 100) * height))),
+      width,
+      height
     };
+  }
+
+  _resolveTargets(targetSerials) {
+    if (Array.isArray(targetSerials) && targetSerials.length > 0) {
+      return targetSerials.filter(s => this.devices.has(s));
+    }
+    return Array.from(this.devices.keys());
   }
 
   _getOrSpawnShell(serial) {
@@ -337,51 +437,116 @@ export class AdbFleetBridge extends EventEmitter {
     await this._runAdbArgs(['-s', serial, 'shell', ...args]);
   }
 
+  hasControl(serial) {
+    const s = this.scrcpyStreams.get(serial);
+    return Boolean(s && s.isControlConnected() && s.width > 0);
+  }
+
   /**
-   * Single Tap on a specific Android device (No Mirroring)
+   * Real-time pointer event over scrcpy binary control socket (<2ms latency).
+   * action: 0 = DOWN, 1 = UP, 2 = MOVE
    */
+  touchEvent(action, xPct, yPct, targetSerials = null, pointerId = -2) {
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) return { success: false, mode: 'none' };
+
+    let binarySent = 0;
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      const dev = this.devices.get(serial);
+      if (stream && stream.isControlConnected() && stream.width > 0 && stream.height > 0) {
+        const { x, y } = this._pctToCoords(dev, xPct, yPct, stream.width, stream.height);
+        if (stream.sendTouch(action, x, y, pointerId, action === TOUCH_ACTION.UP ? 0 : 1.0)) {
+          binarySent++;
+        }
+      }
+    }
+
+    return { success: binarySent > 0, mode: binarySent > 0 ? 'scrcpy' : 'fallback', count: binarySent };
+  }
+
+  /**
+   * Real-time mouse wheel scroll over scrcpy binary control socket (or ADB fallback).
+   */
+  async scrollEvent(xPct, yPct, hScroll, vScroll, targetSerials = null) {
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) return { success: false };
+
+    const fallbackSerials = [];
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      const dev = this.devices.get(serial);
+      if (stream && stream.isControlConnected() && stream.width > 0 && stream.height > 0) {
+        const { x, y } = this._pctToCoords(dev, xPct, yPct, stream.width, stream.height);
+        stream.sendScroll(x, y, hScroll, vScroll);
+      } else {
+        fallbackSerials.push(serial);
+      }
+    }
+
+    if (fallbackSerials.length > 0) {
+      const swipeDown = vScroll > 0;
+      await this.mirrorSwipe(50, swipeDown ? 35 : 70, 50, swipeDown ? 70 : 35, 180, fallbackSerials);
+    }
+    return { success: true };
+  }
+
   async singleTap(serial, xPct, yPct) {
     const dev = this.devices.get(serial);
     if (!dev) return { success: false, message: 'Device not found' };
-    const { x, y } = this._pctToCoords(dev, xPct, yPct);
 
+    const stream = this.scrcpyStreams.get(serial);
+    if (stream && stream.isControlConnected() && stream.width > 0) {
+      const { x, y } = this._pctToCoords(dev, xPct, yPct, stream.width, stream.height);
+      stream.sendTouch(TOUCH_ACTION.DOWN, x, y);
+      stream.sendTouch(TOUCH_ACTION.UP, x, y);
+      return { success: true, serial, x, y, mode: 'scrcpy' };
+    }
+
+    const { x, y } = this._pctToCoords(dev, xPct, yPct);
     try {
       await this._execShellInput(serial, ['input', 'tap', String(x), String(y)]);
       this.schedulePostActionCapture(serial);
-      return { success: true, serial, x, y };
+      return { success: true, serial, x, y, mode: 'adb' };
     } catch (err) {
       return { success: false, error: err.message };
     }
   }
 
-  /**
-   * Normalized Master Tap Sync across all (or specified) Android devices.
-   */
   async mirrorTap(xPct, yPct, targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
-
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false, message: 'No Android devices connected' };
 
-    await Promise.all(
-      targets.map(async (serial) => {
-        const dev = this.devices.get(serial);
-        if (!dev) return;
-        const { x, y } = this._pctToCoords(dev, xPct, yPct);
-        try {
-          await this._execShellInput(serial, ['input', 'tap', String(x), String(y)]);
-        } catch {}
-      })
-    );
+    const adbTargets = [];
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      const dev = this.devices.get(serial);
+      if (stream && stream.isControlConnected() && stream.width > 0) {
+        const { x, y } = this._pctToCoords(dev, xPct, yPct, stream.width, stream.height);
+        stream.sendTouch(TOUCH_ACTION.DOWN, x, y);
+        stream.sendTouch(TOUCH_ACTION.UP, x, y);
+      } else {
+        adbTargets.push(serial);
+      }
+    }
 
-    this.schedulePostActionCapture(this.masterSerial);
+    if (adbTargets.length > 0) {
+      await Promise.all(
+        adbTargets.map(async (serial) => {
+          const dev = this.devices.get(serial);
+          if (!dev) return;
+          const { x, y } = this._pctToCoords(dev, xPct, yPct);
+          try {
+            await this._execShellInput(serial, ['input', 'tap', String(x), String(y)]);
+          } catch {}
+        })
+      );
+      this.schedulePostActionCapture(this.masterSerial);
+    }
+
     return { success: true };
   }
 
-  /**
-   * Single Long Press (Press & Hold) on a specific Android device
-   */
   async singleLongPress(serial, xPct, yPct, durationMs = 700) {
     const dev = this.devices.get(serial);
     if (!dev) return { success: false, message: 'Device not found' };
@@ -396,13 +561,8 @@ export class AdbFleetBridge extends EventEmitter {
     }
   }
 
-  /**
-   * Mirrors Long Press (Press & Hold) across all Android devices
-   */
   async mirrorLongPress(xPct, yPct, durationMs = 700, targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false };
     const dur = Math.max(400, Math.min(2500, Math.round(durationMs)));
 
@@ -420,9 +580,6 @@ export class AdbFleetBridge extends EventEmitter {
     return { success: true };
   }
 
-  /**
-   * Single Swipe on a specific Android device (No Mirroring)
-   */
   async singleSwipe(serial, x1Pct, y1Pct, x2Pct, y2Pct, durationMs = 250) {
     const dev = this.devices.get(serial);
     if (!dev) return { success: false, message: 'Device not found' };
@@ -441,14 +598,8 @@ export class AdbFleetBridge extends EventEmitter {
     }
   }
 
-  /**
-   * Mirrors swipe gestures (scroll / drag) across all devices
-   */
   async mirrorSwipe(x1Pct, y1Pct, x2Pct, y2Pct, durationMs = 250, targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
-
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false };
 
     await Promise.all(
@@ -470,87 +621,115 @@ export class AdbFleetBridge extends EventEmitter {
     return { success: true };
   }
 
-  /**
-   * Mirrors keystrokes / text input across all Android devices.
-   */
   async mirrorText(text, targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
-
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0 || !text) return { success: false };
 
-    // Android `input text` only accepts printable ASCII; escape shell chars & convert spaces to %s
-    const asciiText = String(text).replace(/[^\x20-\x7E]/g, '');
-    if (!asciiText) return { success: false, message: 'Only ASCII characters supported by adb input text' };
+    const rawText = String(text);
+    const adbTargets = [];
 
-    const androidEscaped = asciiText
-      .replace(/([\\"'`$&*?|#()<>~;!{}[\]])/g, '\\$1')
-      .replace(/\s/g, '%s');
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      if (stream && stream.isControlConnected() && stream.sendText(rawText)) {
+        continue;
+      }
+      adbTargets.push(serial);
+    }
 
-    await Promise.all(
-      targets.map(async (serial) => {
-        try {
-          await this._runAdbArgs(['-s', serial, 'shell', 'input', 'text', androidEscaped], 6000);
-        } catch {}
-      })
-    );
+    if (adbTargets.length > 0) {
+      const asciiText = rawText.replace(/[^\x20-\x7E]/g, '');
+      if (asciiText) {
+        const androidEscaped = asciiText
+          .replace(/([\\"'`$&*?|#()<>~;!{}[\]])/g, '\\$1')
+          .replace(/\s/g, '%s');
 
-    this.schedulePostActionCapture(this.masterSerial);
+        await Promise.all(
+          adbTargets.map(async (serial) => {
+            try {
+              await this._execShellInput(serial, ['input', 'text', androidEscaped]);
+            } catch {}
+          })
+        );
+        this.schedulePostActionCapture(this.masterSerial);
+      }
+    }
+
     return { success: true };
   }
 
-  /**
-   * Single key press on a specific device
-   */
   async singleKey(serial, keyCode) {
     if (!this.devices.has(serial)) return { success: false, message: 'Device not found' };
+    const stream = this.scrcpyStreams.get(serial);
+    if (stream && stream.isControlConnected() && stream.tapKey(keyCode)) {
+      return { success: true, serial, mode: 'scrcpy' };
+    }
     try {
-      await this._runAdbArgs(['-s', serial, 'shell', 'input', 'keyevent', String(keyCode)]);
+      await this._execShellInput(serial, ['input', 'keyevent', String(keyCode)]);
       this.schedulePostActionCapture(serial);
-      return { success: true, serial };
+      return { success: true, serial, mode: 'adb' };
     } catch (err) {
       return { success: false, error: err.message };
     }
   }
 
-  /**
-   * Mirrors Android system keys (Back: 4, Home: 3, Enter: 66, Backspace: 67, AppSwitch: 187, Wake: 224)
-   */
   async mirrorKey(keyCode, targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
-
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false };
 
-    await Promise.all(
-      targets.map(async (serial) => {
-        try {
-          await this._runAdbArgs(['-s', serial, 'shell', 'input', 'keyevent', String(keyCode)]);
-        } catch {}
-      })
-    );
+    const adbTargets = [];
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      if (stream && stream.isControlConnected() && stream.tapKey(keyCode)) {
+        continue;
+      }
+      adbTargets.push(serial);
+    }
 
-    this.schedulePostActionCapture(this.masterSerial);
+    if (adbTargets.length > 0) {
+      await Promise.all(
+        adbTargets.map(async (serial) => {
+          try {
+            await this._execShellInput(serial, ['input', 'keyevent', String(keyCode)]);
+          } catch {}
+        })
+      );
+      this.schedulePostActionCapture(this.masterSerial);
+    }
+
     return { success: true };
   }
 
-  /**
-   * Wake all connected Android screens so they don't sleep during automation
-   */
-  async wakeAllScreens() {
-    return this.mirrorKey(224);
+  async wakeAllScreens(targetSerials = null) {
+    return this.mirrorKey(224, targetSerials);
   }
 
-  /**
-   * Launch WhatsApp (or WhatsApp Business) Mobile App on specified or all Android devices
-   */
-  async launchWhatsApp(targetSerials = null) {
-    const targets = targetSerials && targetSerials.length > 0
-      ? targetSerials
-      : Array.from(this.devices.keys());
+  async setScreenPower(on, targetSerials = null) {
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) return { success: false, message: 'No devices connected' };
+    let count = 0;
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      if (stream && stream.isControlConnected() && stream.setDisplayPower(Boolean(on))) {
+        count++;
+      }
+    }
+    return { success: count > 0, count };
+  }
 
+  async rotateDevices(targetSerials = null) {
+    const targets = this._resolveTargets(targetSerials);
+    let count = 0;
+    for (const serial of targets) {
+      const stream = this.scrcpyStreams.get(serial);
+      if (stream && stream.isControlConnected() && stream.rotateDevice()) {
+        count++;
+      }
+    }
+    return { success: count > 0, count };
+  }
+
+  async launchWhatsApp(targetSerials = null) {
+    const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false, message: 'No devices connected' };
 
     await Promise.all(
@@ -561,7 +740,6 @@ export class AdbFleetBridge extends EventEmitter {
             '-c', 'android.intent.category.LAUNCHER', '1'
           ], 5000);
         } catch {
-          // Fallback to WhatsApp Business if standard WhatsApp is not installed
           try {
             await this._runAdbArgs([
               '-s', serial, 'shell', 'monkey', '-p', 'com.whatsapp.w4b',
@@ -576,10 +754,102 @@ export class AdbFleetBridge extends EventEmitter {
     return { success: true, count: targets.length };
   }
 
-  /**
-   * Finds and taps the actual WhatsApp Send button using UIAutomator dump,
-   * falling back to Enter keyevent if UI dump isn't available.
-   */
+  async installApk(apkPath, targetSerials = null) {
+    const cleaned = String(apkPath || '').trim();
+    if (!cleaned || !fs.existsSync(cleaned)) {
+      throw new Error('Selected APK file not found.');
+    }
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) {
+      return { success: false, message: 'No Android devices connected.', results: [] };
+    }
+
+    const results = [];
+    let completed = 0;
+    this.emit('action_started', { type: 'apk_install', total: targets.length, target: path.basename(cleaned) });
+
+    await runWithConcurrency(targets, 4, async (serial) => {
+      try {
+        await this._runAdbArgs(['-s', serial, 'install', '-r', cleaned], 120000);
+        completed++;
+        results.push({ serial, status: 'installed' });
+        this.emit('action_progress', { current: completed, total: targets.length, sessionId: serial, status: 'installed' });
+      } catch (err) {
+        completed++;
+        results.push({ serial, status: 'failed', error: err.message });
+        this.emit('action_progress', { current: completed, total: targets.length, sessionId: serial, status: 'failed' });
+      }
+    });
+
+    this.emit('action_completed', { results });
+    return { success: true, count: results.length, results };
+  }
+
+  async pushFile(localPath, remoteDir = '/sdcard/Download', targetSerials = null) {
+    const cleaned = String(localPath || '').trim();
+    if (!cleaned || !fs.existsSync(cleaned)) {
+      throw new Error('Selected file not found.');
+    }
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) {
+      return { success: false, message: 'No Android devices connected.', results: [] };
+    }
+
+    const fileName = path.basename(cleaned);
+    const remotePath = `${remoteDir.replace(/\/+$/, '')}/${fileName}`;
+    const results = [];
+    let completed = 0;
+
+    this.emit('action_started', { type: 'file_push', total: targets.length, target: fileName });
+
+    await runWithConcurrency(targets, 4, async (serial) => {
+      try {
+        await this._runAdbArgs(['-s', serial, 'push', cleaned, remotePath], 60000);
+        await this._runAdbArgs([
+          '-s', serial, 'shell', 'am', 'broadcast',
+          '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE',
+          '-d', `file://${remotePath}`
+        ], 4000).catch(() => {});
+        completed++;
+        results.push({ serial, status: 'pushed', remotePath });
+        this.emit('action_progress', { current: completed, total: targets.length, sessionId: serial, status: 'pushed' });
+      } catch (err) {
+        completed++;
+        results.push({ serial, status: 'failed', error: err.message });
+        this.emit('action_progress', { current: completed, total: targets.length, sessionId: serial, status: 'failed' });
+      }
+    });
+
+    this.emit('action_completed', { results });
+    return { success: true, count: results.length, results };
+  }
+
+  async runFaultCheck() {
+    const onlineDevices = this.getAllDevices();
+    const report = onlineDevices.map(dev => {
+      const stream = this.scrcpyStreams.get(dev.serial);
+      const videoOk = Boolean(stream && !stream.stopped && stream.packetCount > 0);
+      const ctrlOk = Boolean(stream && stream.isControlConnected());
+      return {
+        serial: dev.serial,
+        model: dev.model,
+        status: dev.fault ? 'fault' : (videoOk && ctrlOk ? 'optimal' : 'degraded'),
+        videoActive: videoOk,
+        controlActive: ctrlOk,
+        fpsRes: stream?.width ? `${stream.width}x${stream.height}` : 'pending',
+        fault: dev.fault?.message || (!ctrlOk && videoOk ? 'Control socket reconnecting...' : (!videoOk ? 'Waiting for H.264 stream (check USB cable / Stay Awake).' : 'All good'))
+      };
+    });
+
+    return {
+      ok: true,
+      adbBinary: this.adbExe,
+      hasScrcpy: this.hasScrcpy,
+      pendingProblems: this.pendingDiagnostics,
+      devices: report
+    };
+  }
+
   async _tapWhatsAppSendButton(serial) {
     try {
       const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 2500);
@@ -600,10 +870,6 @@ export class AdbFleetBridge extends EventEmitter {
     return false;
   }
 
-  /**
-   * Hard-refreshes all streams, persistent shells, and ADB device discovery
-   * so any frozen/lagging screen recovers in one click.
-   */
   async resetAllStreams() {
     for (const serial of Array.from(this.scrcpyStreams.keys())) {
       this._stopScrcpyStream(serial);
@@ -614,23 +880,17 @@ export class AdbFleetBridge extends EventEmitter {
     this.scrcpyRetryAfter.clear();
     for (const dev of this.devices.values()) {
       dev.isCapturing = false;
+      dev.fault = null;
+      dev.controlReady = false;
+      dev.streamMode = this.hasScrcpy ? 'connecting' : 'snapshot';
     }
 
     const devices = await this.scanDevices(true, true);
-    if (this.isStreaming && this.hasScrcpy && this.hasFfmpeg) {
-      for (const dev of devices) {
-        this._startScrcpyStream(dev.serial);
-      }
-    }
     return devices;
   }
 
-  /**
-   * Staggered Anti-Ban Broadcast across all Android devices.
-   * Uses wa.me deep link when target phone is provided, or types into active chat.
-   */
-  async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500, autoSend = true }) {
-    const serials = Array.from(this.devices.keys());
+  async broadcastWhatsApp({ target = '', message = '', minDelay = 1000, maxDelay = 2500, autoSend = true, targetSerials = null }) {
+    const serials = this._resolveTargets(targetSerials);
     if (serials.length === 0) {
       return { success: false, message: 'No Android devices connected.' };
     }
@@ -698,9 +958,6 @@ export class AdbFleetBridge extends EventEmitter {
     if (next) next();
   }
 
-  /**
-   * Captures screen buffer, downscaling to JPEG via FFmpeg when available for 20-phone speed.
-   */
   async captureScreenshot(serial) {
     const dev = this.devices.get(serial);
     if (!dev || dev.isCapturing) return null;
@@ -760,17 +1017,13 @@ export class AdbFleetBridge extends EventEmitter {
     });
   }
 
-  /**
-   * Debounced bounded screen capture following a tap/key/text event.
-   * Skips devices already streaming via scrcpy-server.
-   */
   schedulePostActionCapture(primarySerial) {
     if (this.postActionTimer) {
       clearTimeout(this.postActionTimer);
     }
     this.postActionTimer = setTimeout(async () => {
       this.postActionTimer = null;
-      const serials = Array.from(this.devices.keys()).filter(s => !this._isScrcpyActive(s));
+      const serials = Array.from(this.devices.keys()).filter(s => !this._isScrcpyActive(s) && !this.scrcpyStreams.has(s));
       if (serials.length === 0) return;
 
       if (primarySerial && serials.includes(primarySerial)) {
@@ -782,65 +1035,101 @@ export class AdbFleetBridge extends EventEmitter {
         const frame = await this.captureScreenshot(serial);
         if (frame) this.emit('screenshot', { serial, screenshot: frame });
       });
-    }, 140);
+    }, 180);
   }
 
   _isScrcpyActive(serial) {
     const stream = this.scrcpyStreams.get(serial);
-    return Boolean(stream && !stream.stopped && stream.frameCount > 0);
+    return Boolean(stream && !stream.stopped && stream.packetCount > 0);
+  }
+
+  getStreamCache(serial) {
+    const stream = this.scrcpyStreams.get(serial);
+    if (!stream || stream.stopped) return null;
+    return stream.getStreamCache();
   }
 
   _startScrcpyStream(serial) {
-    if (!this.hasScrcpy || !this.hasFfmpeg) return;
+    if (!this.hasScrcpy) return;
     const retryAt = this.scrcpyRetryAfter.get(serial) || 0;
     if (this.scrcpyStreams.has(serial) || Date.now() < retryAt) return;
 
-    const port = this.nextScrcpyPort++;
+    const dev = this.devices.get(serial);
     const isMaster = (serial === this.masterSerial);
+    const cfg = this.streamConfig;
+    const port = this.nextScrcpyPort++;
+
     const stream = new ScrcpyDeviceStream({
       adbExe: this.adbExe,
       serial,
       port,
       isMaster,
-      ffmpegExe: this.ffmpegExe
+      maxSize: isMaster ? cfg.masterMaxSize : cfg.slaveMaxSize,
+      maxFps: isMaster ? cfg.masterMaxFps : cfg.slaveMaxFps,
+      bitRate: isMaster ? cfg.masterBitRate : cfg.slaveBitRate
     });
 
     this.scrcpyStreams.set(serial, stream);
+    if (dev) {
+      dev.streamMode = 'connecting';
+      dev.controlReady = false;
+    }
 
-    stream.on('frame_binary', (buf) => {
-      this.emit('frame_binary', { serial, data: buf });
+    stream.on('stream_meta', (meta) => {
+      if (dev) {
+        dev.streamMode = 'h264';
+        dev.resolution = { width: meta.width, height: meta.height };
+      }
+      this.emit('stream_meta', meta);
     });
 
-    stream.on('frame', (dataUrl) => {
-      this.emit('screenshot', { serial, screenshot: dataUrl });
+    stream.on('control_ready', () => {
+      if (dev) dev.controlReady = true;
+      this.emit('devices_updated', this.getAllDevices());
+    });
+
+    stream.on('h264_packet', (pkt) => {
+      this.emit('h264_packet', pkt);
+    });
+
+    stream.on('fault', (fault) => {
+      if (dev) dev.fault = fault;
+      this.emit('device_fault', fault);
+      this.emit('devices_updated', this.getAllDevices());
     });
 
     stream.on('error', (err) => {
-      console.log(`[AdbFleetBridge] Scrcpy fallback for ${serial}: ${err.message}`);
+      console.log(`[AdbFleetBridge] Scrcpy stream error on ${serial}: ${err.message}`);
       this.scrcpyStreams.delete(serial);
-      this.scrcpyRetryAfter.set(serial, Date.now() + 15000);
+      this.scrcpyRetryAfter.set(serial, Date.now() + 5000);
+      if (dev) {
+        dev.streamMode = 'reconnecting';
+        dev.controlReady = false;
+      }
     });
 
     stream.start().catch((err) => {
       console.log(`[AdbFleetBridge] Scrcpy start failed for ${serial}: ${err.message}`);
       this.scrcpyStreams.delete(serial);
-      this.scrcpyRetryAfter.set(serial, Date.now() + 15000);
+      this.scrcpyRetryAfter.set(serial, Date.now() + 5000);
+      if (dev) {
+        dev.streamMode = 'fallback';
+        dev.controlReady = false;
+        dev.fault = dev.fault || { code: 'SCRCPY_START_FAILED', message: err.message };
+        this.emit('device_fault', { serial, ...dev.fault });
+      }
     });
   }
 
   _stopScrcpyStream(serial) {
     const stream = this.scrcpyStreams.get(serial);
     if (stream) {
-      stream.stop();
+      if (typeof stream.stop === 'function') stream.stop();
       this.scrcpyStreams.delete(serial);
     }
   }
 
-  /**
-   * Starts background streaming of live screens to connected clients.
-   * Uses scrcpy-server (15-20 FPS H264->MJPEG) when available, with screencap fallback.
-   */
-  startStreaming(intervalMs = 900) {
+  startStreaming(intervalMs = 1500) {
     if (this.isStreaming) return;
     this.isStreaming = true;
 
@@ -852,7 +1141,7 @@ export class AdbFleetBridge extends EventEmitter {
         tick++;
         const allSerials = Array.from(this.devices.keys());
 
-        if (this.hasScrcpy && this.hasFfmpeg) {
+        if (this.hasScrcpy) {
           for (const serial of allSerials) {
             const retryAt = this.scrcpyRetryAfter.get(serial) || 0;
             if (!this.scrcpyStreams.has(serial) && Date.now() >= retryAt) {
@@ -861,26 +1150,30 @@ export class AdbFleetBridge extends EventEmitter {
           }
         }
 
+        // Only capture PNG/JPEG snapshots if scrcpy is completely unavailable or in fallback mode
         const entries = allSerials.filter((serial) => {
           if (this._isScrcpyActive(serial)) return false;
+          if (this.scrcpyStreams.has(serial)) return false; // still connecting
+          const dev = this.devices.get(serial);
+          if (this.hasScrcpy && dev?.streamMode !== 'fallback') return false;
           return serial === this.masterSerial || tick % 2 === 0;
         });
 
-        entries.sort((a, b) => (a === this.masterSerial ? -1 : b === this.masterSerial ? 1 : 0));
-
-        await runWithConcurrency(entries, MAX_CONCURRENT_CAPTURES, async (serial) => {
-          const frame = await this.captureScreenshot(serial);
-          if (frame) {
-            this.emit('screenshot', { serial, screenshot: frame });
-          }
-        });
+        if (entries.length > 0) {
+          await runWithConcurrency(entries, MAX_CONCURRENT_CAPTURES, async (serial) => {
+            const frame = await this.captureScreenshot(serial);
+            if (frame) {
+              this.emit('screenshot', { serial, screenshot: frame });
+            }
+          });
+        }
       } finally {
         this.isPolling = false;
       }
     };
 
     this.streamInterval = setInterval(poll, intervalMs);
-    this.scanDevices(true, true).then(() => poll());
+    this.scanDevices(false, true).then(() => poll());
   }
 
   stopStreaming() {
@@ -899,25 +1192,18 @@ export class AdbFleetBridge extends EventEmitter {
     for (const serial of Array.from(this.shellProcs.keys())) {
       this._closeShellProc(serial);
     }
-    if (this.postActionTimer) {
-      clearTimeout(this.postActionTimer);
-      this.postActionTimer = null;
-    }
-    if (this.autoScanInterval) {
-      clearInterval(this.autoScanInterval);
-      this.autoScanInterval = null;
-    }
+    if (this.autoScanInterval) clearInterval(this.autoScanInterval);
+    if (this.postActionTimer) clearTimeout(this.postActionTimer);
   }
 
   getAllDevices() {
-    return Array.from(this.devices.values()).map(d => ({
-      serial: d.serial,
-      model: d.model,
-      resolution: d.resolution,
-      connectionType: d.connectionType || 'usb',
-      status: d.status,
-      type: 'android',
-      isMaster: (d.serial === this.masterSerial)
-    }));
+    const out = [];
+    for (const [serial, dev] of this.devices) {
+      out.push({
+        ...dev,
+        isMaster: serial === this.masterSerial
+      });
+    }
+    return out;
   }
 }

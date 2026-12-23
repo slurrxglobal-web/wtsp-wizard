@@ -57,7 +57,7 @@ export function createStudioServer(options = {}) {
   const puppeteerFleet = new PuppeteerFleet();
   const adbBridge = new AdbFleetBridge();
 
-  adbBridge.startStreaming(900);
+  adbBridge.startStreaming(1500);
   setupSocketHandlers(io, sessionManager, actionDispatcher, adbBridge, puppeteerFleet, STUDIO_API_KEY);
 
 // Health & Diagnostics
@@ -69,7 +69,8 @@ app.get('/api/health', (req, res) => {
     puppetCount: puppeteerFleet.getAllSessions().length,
     ffmpeg: adbBridge.hasFfmpeg,
     scrcpy: adbBridge.hasScrcpy,
-    adbBinary: adbBridge.adbExe
+    adbBinary: adbBridge.adbExe,
+    streamConfig: adbBridge.getStreamConfig()
   });
 });
 
@@ -272,6 +273,54 @@ app.post('/api/adb/master', (req, res) => {
   const { serial } = req.body;
   adbBridge.setMaster(serial);
   res.json({ success: true, master: serial });
+});
+
+app.post('/api/adb/stream-config', async (req, res) => {
+  try {
+    const streamConfig = await adbBridge.setStreamConfig(req.body);
+    res.json({ success: true, streamConfig });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/adb/screen-power', async (req, res) => {
+  try {
+    const { on, targetSerials } = req.body;
+    const result = await adbBridge.setScreenPower(Boolean(on), targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/adb/fault-check', async (req, res) => {
+  try {
+    const report = await adbBridge.runFaultCheck();
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/adb/install-apk', async (req, res) => {
+  try {
+    const { filePath, targetSerials } = req.body;
+    const result = await adbBridge.installApk(filePath, targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/adb/push-file', async (req, res) => {
+  try {
+    const { filePath, remoteDir, targetSerials } = req.body;
+    const result = await adbBridge.pushFile(filePath, remoteDir, targetSerials);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // REST API Endpoints

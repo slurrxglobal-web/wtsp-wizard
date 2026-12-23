@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('desktopAPI', {
     const handler = (_event, payload) => callback(payload);
     ipcRenderer.on('license:status', handler);
     return () => ipcRenderer.removeListener('license:status', handler);
-  }
+  },
+  pickFile: (options) => ipcRenderer.invoke('dialog:pick-file', options)
 });

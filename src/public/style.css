@@ -1,5 +1,5 @@
 /* ========================================================
-   WTSP WIZARD — NATIVE DESKTOP THEME (Non-AI, Clean Graphite)
+   WTSP WIZARD v2.0 — NATIVE DESKTOP THEME (Clean Graphite)
    ======================================================== */
 :root {
   --bg-app: #0d0e11;
@@ -24,6 +24,7 @@
   --status-warn: #eab308;
   --status-offline: #6c7280;
 
+  --card-min-width: 180px;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 }
@@ -69,9 +70,7 @@ html, body {
   gap: 8px;
 }
 
-.app-mark {
-  color: var(--accent);
-}
+.app-mark { color: var(--accent); }
 
 .app-name {
   font-size: 12.5px;
@@ -99,9 +98,7 @@ html, body {
   color: var(--text-secondary);
 }
 
-.telemetry-pill strong {
-  color: var(--text-primary);
-}
+.telemetry-pill strong { color: var(--text-primary); }
 
 .conn-pill {
   font-family: var(--font-mono);
@@ -147,6 +144,12 @@ html, body {
   color: var(--text-primary);
 }
 
+.device-id-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
 .window-controls {
   display: flex;
   height: 100%;
@@ -175,7 +178,7 @@ html, body {
   color: #ffffff;
 }
 
-/* Update Banner */
+/* Update & Diagnostic Banners */
 .update-banner {
   background: rgba(37, 99, 235, 0.12);
   border-bottom: 1px solid rgba(37, 99, 235, 0.35);
@@ -194,17 +197,29 @@ html, body {
   gap: 8px;
 }
 
+.diag-banner {
+  background: rgba(234, 179, 8, 0.12);
+  border-bottom: 1px solid rgba(234, 179, 8, 0.38);
+  padding: 5px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #fde047;
+  flex-shrink: 0;
+}
+
 /* ========================================================
    MAIN TOOLBAR & MESSAGE STRIP
    ======================================================== */
 .studio-header {
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
-  padding: 8px 16px;
+  padding: 7px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
 }
@@ -220,7 +235,7 @@ html, body {
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
-  padding: 6px 11px;
+  padding: 5px 10px;
   border-radius: 5px;
   cursor: pointer;
   border: 1px solid transparent;
@@ -251,9 +266,7 @@ html, body {
   color: #ffffff;
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 
 .btn-action {
   background: var(--action-green);
@@ -261,14 +274,10 @@ html, body {
   font-weight: 600;
 }
 
-.btn-action:hover:not(:disabled) {
-  background: var(--action-green-hover);
-}
+.btn-action:hover:not(:disabled) { background: var(--action-green-hover); }
 
-.btn-sm {
-  font-size: 11.5px;
-  padding: 5px 9px;
-}
+.btn-sm { font-size: 11.5px; padding: 4px 9px; }
+.btn-xs { font-size: 11px; padding: 3px 8px; }
 
 .btn.active-toggle {
   border-color: rgba(34, 197, 94, 0.45);
@@ -276,8 +285,12 @@ html, body {
   background: rgba(34, 197, 94, 0.08);
 }
 
-.btn.inactive-toggle {
-  color: var(--text-muted);
+.btn.inactive-toggle { color: var(--text-muted); }
+
+.btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: #93c5fd;
 }
 
 .btn-icon {
@@ -290,9 +303,7 @@ html, body {
   line-height: 1;
 }
 
-.btn-icon:hover {
-  color: var(--text-primary);
-}
+.btn-icon:hover { color: var(--text-primary); }
 
 /* Message Strip */
 .command-console {
@@ -301,9 +312,7 @@ html, body {
   flex-shrink: 0;
 }
 
-.console-body {
-  padding: 10px 16px;
-}
+.console-body { padding: 8px 16px; }
 
 .form-grid {
   display: flex;
@@ -315,11 +324,11 @@ html, body {
 .form-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
-.flex-1 { flex: 1; min-width: 190px; }
-.flex-2 { flex: 2; min-width: 260px; }
+.flex-1 { flex: 1; min-width: 180px; }
+.flex-2 { flex: 2; min-width: 240px; }
 .width-auto { flex-shrink: 0; }
 
 .field-label-row {
@@ -334,10 +343,7 @@ label {
   color: var(--text-secondary);
 }
 
-.field-hint {
-  font-size: 10.5px;
-  color: var(--text-muted);
-}
+.field-hint { font-size: 10.5px; color: var(--text-muted); }
 
 .input-base {
   background: var(--bg-input);
@@ -345,44 +351,31 @@ label {
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12.5px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: 5px;
   outline: none;
   transition: border-color 0.12s;
 }
 
-.input-base:focus {
-  border-color: var(--accent);
-}
-
-.input-sm {
-  padding: 5px 9px;
-  font-size: 12px;
-}
+.input-base:focus { border-color: var(--accent); }
+.input-sm { padding: 4px 9px; font-size: 12px; }
 
 .input-mini {
-  width: 50px;
+  width: 48px;
   text-align: center;
   font-family: var(--font-mono);
 }
 
-.range-inputs {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.range-sep {
-  color: var(--text-muted);
-}
+.range-inputs { display: flex; align-items: center; gap: 5px; }
+.range-sep { color: var(--text-muted); }
 
 /* ========================================================
-   WORKSPACE & PHONE GRID
+   WORKSPACE, FILTER & RANGE SLIDER
    ======================================================== */
 .studio-main {
   flex: 1;
   min-height: 0;
-  padding: 12px 16px;
+  padding: 10px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -392,15 +385,22 @@ label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.bar-left-group,
+.bar-right-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .bar-title {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 7px;
 }
 
 .bar-title h2 {
@@ -415,17 +415,107 @@ label {
   color: var(--text-muted);
 }
 
+.filter-pills {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.pill-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.pill-btn.is-active {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.selection-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .quick-type-inline {
   flex: 1;
-  max-width: 520px;
-  min-width: 240px;
+  max-width: 440px;
+  min-width: 220px;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.quick-type-inline .input-sm {
-  flex: 1;
+.quick-type-inline .input-sm { flex: 1; }
+
+.slider-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Brand-Consistent Native Range Slider (Modern Web Guidance) */
+input[type="range"].clean-slider {
+  --slider-track-size: 4px;
+  --slider-thumb-size: 13px;
+  --slider-track-radius: 999px;
+  --slider-thumb-radius: 50%;
+  --slider-track-color: #2c2f3a;
+  --slider-fill-color: var(--accent);
+  --slider-thumb-color: #e2e8f0;
+  --attr-min: 0;
+  --attr-max: 100;
+  --control-value: 50;
+  --slider-progress: calc((var(--control-value) - var(--attr-min)) / (var(--attr-max) - var(--attr-min)) * 100%);
+
+  -webkit-appearance: none;
+  appearance: none;
+  width: 90px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-grid input[type="range"].clean-slider {
+  width: 100%;
+}
+
+input[type="range"].clean-slider::-webkit-slider-runnable-track {
+  height: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+input[type="range"].clean-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--slider-thumb-size);
+  height: var(--slider-thumb-size);
+  margin-top: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+  border: 2px solid var(--accent);
+}
+
+input[type="range"].clean-slider:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .status-indicator {
@@ -460,7 +550,7 @@ label {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min-width), 1fr));
   gap: 12px;
   overflow-y: auto;
   overflow-x: hidden;
@@ -478,21 +568,17 @@ label {
 .device-card {
   background: #101114;
   border: 1.5px solid var(--border-subtle);
-  border-radius: 22px;
+  border-radius: 18px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color 0.15s ease;
   position: relative;
 }
 
-.device-card:hover {
-  border-color: var(--border-strong);
-}
-
-.device-card.is-master {
-  border-color: var(--accent);
-}
+.device-card:hover { border-color: var(--border-strong); }
+.device-card.is-selected { border-color: rgba(34, 197, 94, 0.45); }
+.device-card.is-master { border-color: var(--accent); }
 
 .device-card.is-master .device-card-header {
   background: rgba(37, 99, 235, 0.1);
@@ -500,7 +586,7 @@ label {
 }
 
 .phone-notch {
-  height: 12px;
+  height: 10px;
   background: #090a0c;
   display: flex;
   justify-content: center;
@@ -509,17 +595,18 @@ label {
 }
 
 .phone-notch-pill {
-  width: 36px;
-  height: 4px;
+  width: 32px;
+  height: 3.5px;
   background: #1c1e24;
   border-radius: 99px;
 }
 
 .device-card-header {
-  padding: 4px 10px;
+  padding: 4px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
   background: #0d0e11;
   border-bottom: 1px solid var(--border-subtle);
   cursor: grab;
@@ -528,14 +615,31 @@ label {
 
 .device-card-header:active { cursor: grabbing; }
 
+.card-select-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.device-select-cb {
+  accent-color: var(--action-green);
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 .instance-label {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-primary);
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -547,16 +651,32 @@ label {
   border-radius: 3px;
   background: var(--accent);
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .instance-tag {
   font-family: var(--font-mono);
-  font-size: 9px;
-  padding: 1px 5px;
+  font-size: 8.5px;
+  padding: 1px 4px;
   border-radius: 3px;
   font-weight: 600;
   background: rgba(34, 197, 94, 0.12);
   color: var(--status-online);
+  flex-shrink: 0;
+}
+
+.instance-tag.is-ctrl {
+  background: rgba(37, 99, 235, 0.15);
+  color: #93c5fd;
+}
+
+.device-fault-strip {
+  background: rgba(220, 38, 38, 0.16);
+  border-bottom: 1px solid rgba(220, 38, 38, 0.35);
+  color: #fca5a5;
+  font-size: 10px;
+  padding: 3px 8px;
+  line-height: 1.3;
 }
 
 /* Viewport & Hand Cursor */
@@ -576,14 +696,10 @@ label {
 }
 
 .adb-viewport.is-pressing,
-.master-viewport-wrap.is-pressing {
-  cursor: grabbing;
-}
+.master-viewport-wrap.is-pressing { cursor: grabbing; }
 
 .adb-viewport.is-holding,
-.master-viewport-wrap.is-holding {
-  cursor: cell;
-}
+.master-viewport-wrap.is-holding { cursor: cell; }
 
 .android-screen-img {
   width: 100%;
@@ -606,18 +722,10 @@ label {
   color: var(--text-muted);
 }
 
-.unpaired-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
+.unpaired-title { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.unpaired-subtitle { font-size: 10px; color: var(--text-muted); }
 
-.unpaired-subtitle {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-/* Crisp SVG-style CSS Touch Pointer (Zero Emojis) */
+/* Touch Pointer */
 .ghost-cursor {
   position: absolute;
   width: 18px;
@@ -626,14 +734,14 @@ label {
   z-index: 100;
   transform: translate(-50%, -50%);
   display: none;
-  transition: left 0.05s linear, top 0.05s linear, transform 0.1s ease;
+  transition: left 0.03s linear, top 0.03s linear, transform 0.08s ease;
 }
 
 .ghost-cursor::before {
   content: '';
   display: block;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   border: 2px solid #ffffff;
   background: rgba(37, 99, 235, 0.55);
@@ -642,19 +750,17 @@ label {
 
 .ghost-cursor.visible { display: block; }
 .ghost-cursor.is-pressing { transform: translate(-50%, -50%) scale(0.82); }
-
 .ghost-cursor.is-holding::before {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-color: #f59e0b;
   background: rgba(245, 158, 11, 0.35);
 }
 
-/* Press & Hold Visual Symbol */
 .touch-hold-ring {
   position: absolute;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 2px solid #22c55e;
   background: rgba(34, 197, 94, 0.16);
@@ -664,11 +770,7 @@ label {
   display: none;
 }
 
-.touch-hold-ring.active {
-  display: block;
-  animation: tapRipple 0.3s ease-out forwards;
-}
-
+.touch-hold-ring.active { display: block; animation: tapRipple 0.28s ease-out forwards; }
 .touch-hold-ring.holding {
   display: block;
   border-color: #f59e0b;
@@ -701,9 +803,9 @@ label {
   50% { transform: translate(-50%, -50%) scale(1.22); opacity: 1; }
 }
 
-/* Android Nav Bar & Card Footer */
+/* Nav & Card Footer */
 .android-soft-nav {
-  height: 28px;
+  height: 26px;
   background: #0a0b0d;
   border-top: 1px solid var(--border-subtle);
   display: flex;
@@ -721,15 +823,9 @@ label {
   cursor: pointer;
   padding: 3px 8px;
   border-radius: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
-.android-nav-btn:hover {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-}
+.android-nav-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
 
 .device-card-footer {
   padding: 5px 8px;
@@ -753,10 +849,7 @@ label {
   text-align: center;
 }
 
-.btn-card:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
+.btn-card:hover { border-color: var(--border-strong); color: var(--text-primary); }
 
 .btn-card.btn-master.is-active {
   background: var(--accent);
@@ -764,19 +857,12 @@ label {
   color: #ffffff;
 }
 
-/* Drag & Drop */
-.device-card.dragging {
-  opacity: 0.4;
-  transform: scale(0.96);
-}
-
-.device-card.drag-over {
-  border-color: var(--accent);
-}
+.device-card.dragging { opacity: 0.4; transform: scale(0.96); }
+.device-card.drag-over { border-color: var(--accent); }
 
 /* Empty State Box */
 .usb-checklist-box {
-  max-width: 500px;
+  max-width: 520px;
   margin: 14px auto 0;
   text-align: left;
   background: var(--bg-panel);
@@ -788,12 +874,9 @@ label {
   line-height: 1.65;
 }
 
-.usb-checklist-box ol {
-  padding-left: 18px;
-  margin-top: 6px;
-}
+.usb-checklist-box ol { padding-left: 18px; margin-top: 6px; }
 
-/* Bottom Statusbar */
+/* Statusbar */
 .desktop-statusbar {
   height: 26px;
   background: #0a0b0e;
@@ -825,26 +908,38 @@ label {
 }
 
 /* ========================================================
-   MASTER STUDIO MODAL
+   NATIVE TOP-LAYER DIALOGS (Modern Web Guidance)
    ======================================================== */
-.master-focus-backdrop {
-  display: none;
-  position: fixed;
-  inset: 36px 0 0 0;
-  background: rgba(8, 9, 12, 0.86);
-  z-index: 200;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
+dialog.native-dialog {
+  margin: auto;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  max-width: 94vw;
+  max-height: 92vh;
+  overscroll-behavior: contain;
 }
 
-.master-focus-backdrop.show { display: flex; }
+dialog.native-dialog:not([open]) {
+  display: none;
+}
+
+dialog.native-dialog[open] {
+  display: flex;
+}
+
+dialog.native-dialog::backdrop {
+  background: rgba(8, 9, 12, 0.84);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
 
 .master-focus-card {
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  width: 90vw;
+  width: 88vw;
   max-width: 1080px;
   height: 86vh;
   display: flex;
@@ -852,7 +947,8 @@ label {
   overflow: hidden;
 }
 
-.master-focus-header {
+.master-focus-header,
+.dialog-header {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
@@ -860,11 +956,7 @@ label {
   justify-content: space-between;
 }
 
-.focus-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.focus-title-group { display: flex; align-items: center; gap: 8px; }
 
 .focus-badge {
   font-family: var(--font-mono);
@@ -876,16 +968,9 @@ label {
   color: #ffffff;
 }
 
-.master-focus-header h3 {
-  font-size: 13px;
-  font-weight: 600;
-}
+.dialog-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
 
-.focus-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+.focus-header-actions { display: flex; align-items: center; gap: 8px; }
 
 .master-focus-body {
   flex: 1;
@@ -907,6 +992,8 @@ label {
   overflow: hidden;
   border: 1px solid var(--border-subtle);
   cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .master-stream-img {
@@ -939,13 +1026,90 @@ label {
 
 .modal-quick-type .input-sm { flex: 1; }
 
-/* Device ID & Remote Lock Overlay */
-.device-id-pill {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-secondary);
+/* Settings & Fault Dialog Cards */
+.dialog-card {
+  width: 480px;
+  max-width: 92vw;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
+.dialog-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 65vh;
+  overflow-y: auto;
+}
+
+.dialog-footer {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings-section { display: flex; flex-direction: column; gap: 6px; }
+
+.section-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.setting-field { display: flex; flex-direction: column; gap: 4px; }
+
+.setting-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.mono-val {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #93c5fd;
+}
+
+.wifi-connect-row { display: flex; gap: 6px; }
+.wifi-connect-row .input-sm { flex: 1; }
+
+.fault-item {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.fault-item-top {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+.fault-ok { color: var(--status-online); }
+.fault-bad { color: #fca5a5; }
+.fault-warn { color: #fde047; }
+
+/* Remote Lock Overlay */
 .license-lock-overlay {
   position: fixed;
   inset: 36px 0 0 0;
@@ -980,19 +1144,8 @@ label {
   justify-content: center;
 }
 
-.license-lock-card h2 {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-bottom: 8px;
-}
-
-.license-lock-card p {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  margin-bottom: 18px;
-  line-height: 1.5;
-}
+.license-lock-card h2 { font-size: 16px; font-weight: 600; color: var(--text-primary); margin-bottom: 8px; }
+.license-lock-card p { font-size: 12.5px; color: var(--text-secondary); margin-bottom: 18px; line-height: 1.5; }
 
 .lock-device-row {
   display: inline-flex;
@@ -1007,13 +1160,5 @@ label {
   margin-bottom: 18px;
 }
 
-.lock-device-row code {
-  font-family: var(--font-mono);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.lock-actions {
-  display: flex;
-  justify-content: center;
-}
+.lock-device-row code { font-family: var(--font-mono); color: var(--text-primary); font-weight: 600; }
+.lock-actions { display: flex; justify-content: center; }

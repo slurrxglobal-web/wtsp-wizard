@@ -16,17 +16,17 @@
         <line x1="10" y1="18" x2="14" y2="18"></line>
       </svg>
       <span class="app-name">Wtsp Wizard</span>
-      <span id="appVersionTag" class="version-tag">v1.0.0</span>
+      <span id="appVersionTag" class="version-tag">v2.0.0</span>
       <span class="titlebar-sep"></span>
       <span class="telemetry-pill"><strong id="activeUnitsCount">0</strong> / <span id="totalUnitsCount">0</span> online</span>
       <span id="networkStatusBadge" class="conn-pill is-online">Ready</span>
     </div>
 
     <div class="titlebar-right">
-      <button id="deviceIdBadge" class="titlebar-action-btn device-id-pill" title="Click to copy your PC Device ID" style="display: none;">
+      <button type="button" id="deviceIdBadge" class="titlebar-action-btn device-id-pill" title="Click to copy your PC Device ID" style="display: none;">
         <span id="deviceIdText">ID: --</span>
       </button>
-      <button id="checkUpdatesBtn" class="titlebar-action-btn" title="Check for software updates">
+      <button type="button" id="checkUpdatesBtn" class="titlebar-action-btn" title="Check for software updates">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
           <polyline points="7 10 12 15 17 10"></polyline>
@@ -36,59 +36,85 @@
       </button>
 
       <div id="windowControls" class="window-controls">
-        <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">
+        <button type="button" id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">
           <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.3"/></svg>
         </button>
-        <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">
+        <button type="button" id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">
           <svg width="11" height="11" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
         </button>
-        <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">
+        <button type="button" id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">
           <svg width="11" height="11" viewBox="0 0 12 12"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5" stroke="currentColor" stroke-width="1.3"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5" stroke="currentColor" stroke-width="1.3"/></svg>
         </button>
       </div>
     </div>
   </div>
 
-  <!-- Auto-Updater Banner (Hidden unless active) -->
+  <!-- Auto-Updater Banner -->
   <div id="updateBanner" class="update-banner" style="display: none;">
     <span id="updateBannerText">Checking for updates...</span>
     <div class="update-banner-actions">
-      <button id="downloadUpdateBtn" class="btn btn-primary btn-sm" style="display: none;">Download Update</button>
-      <button id="installUpdateBtn" class="btn btn-action btn-sm" style="display: none;">Restart &amp; Install</button>
-      <button id="dismissUpdateBtn" class="btn-icon" title="Dismiss">&times;</button>
+      <button type="button" id="downloadUpdateBtn" class="btn btn-primary btn-sm" style="display: none;">Download Update</button>
+      <button type="button" id="installUpdateBtn" class="btn btn-action btn-sm" style="display: none;">Restart &amp; Install</button>
+      <button type="button" id="dismissUpdateBtn" class="btn-icon" title="Dismiss" aria-label="Dismiss">&times;</button>
     </div>
+  </div>
+
+  <!-- Unauthorized / Offline Device Diagnostics Banner -->
+  <div id="diagBanner" class="diag-banner" style="display: none;">
+    <span id="diagBannerText"></span>
+    <button type="button" id="dismissDiagBtn" class="btn-icon" title="Dismiss" aria-label="Dismiss">&times;</button>
   </div>
 
   <!-- Main Toolbar -->
   <header class="studio-header">
     <div class="toolbar-group">
-      <button id="scanAdbBtn" class="btn btn-secondary" title="Scan connected USB phones">
+      <button type="button" id="scanAdbBtn" class="btn btn-secondary" title="Scan USB and Wi-Fi phones">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/></svg>
         <span>Scan Phones</span>
       </button>
-      <button id="refreshFleetBtn" class="btn btn-secondary" title="Restart video streams and ADB connections">
+      <button type="button" id="refreshFleetBtn" class="btn btn-secondary" title="Restart H.264 streams and ADB sockets">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
         <span>Refresh</span>
       </button>
-      <button id="wakeAdbBtn" class="btn btn-secondary" title="Wake all phone screens">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="6.34" y1="17.66" x2="4.93" y2="19.07"/><line x1="19.07" y1="4.93" x2="17.66" y2="6.34"/></svg>
+      <button type="button" id="wakeAdbBtn" class="btn btn-secondary" title="Wake selected phones">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/></svg>
         <span>Wake</span>
       </button>
-      <button id="homeAdbBtn" class="btn btn-secondary" title="Press Home on all phones">
+      <button type="button" id="screenPowerBtn" class="btn btn-secondary" title="Turn off physical phone screens while keeping live PC mirroring active">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        <span id="screenPowerLabel">Screen Off</span>
+      </button>
+      <button type="button" id="homeAdbBtn" class="btn btn-secondary" title="Press Home on selected phones">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
         <span>Home</span>
       </button>
-      <button id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on all connected phones">
+      <button type="button" id="launchWaBtn" class="btn btn-primary" title="Launch WhatsApp on selected phones">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
         <span>Open WhatsApp</span>
       </button>
     </div>
 
     <div class="toolbar-group">
-      <button id="toggleFollowMouseBtn" class="btn btn-secondary active-toggle" title="Mirror cursor position onto slave phones">
+      <button type="button" id="installApkBtn" class="btn btn-secondary" title="Install APK across selected phones">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="12 22.08 12 12"/><polyline points="7.5 9.21 12 12 16.5 9.21"/></svg>
+        <span>Install APK</span>
+      </button>
+      <button type="button" id="pushFileBtn" class="btn btn-secondary" title="Send image, video or document to selected phones">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+        <span>Send File</span>
+      </button>
+      <button type="button" id="openSettingsBtn" class="btn btn-secondary" title="Mirror FPS, resolution and Wi-Fi ADB settings">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Mirror Settings</span>
+      </button>
+      <button type="button" id="faultCheckBtn" class="btn btn-secondary" title="Diagnose USB, permissions and stream health">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>Fault Check</span>
+      </button>
+      <button type="button" id="toggleFollowMouseBtn" class="btn btn-secondary active-toggle" title="Mirror cursor position onto selected slave phones">
         <span>Cursor Sync: On</span>
       </button>
-      <button id="openMasterStudioBtn" class="btn btn-secondary" title="Open enlarged Master controller" style="display:none;">
+      <button type="button" id="openMasterStudioBtn" class="btn btn-secondary" title="Open enlarged Master controller" style="display:none;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
         <span>Expand Master</span>
       </button>
@@ -108,20 +134,20 @@
             <label for="broadcastMessage">Message</label>
             <span class="field-hint">Supports {Hi|Hello} variations</span>
           </div>
-          <input type="text" id="broadcastMessage" placeholder="Enter message to dispatch across all phones..." class="input-base">
+          <input type="text" id="broadcastMessage" placeholder="Enter message to dispatch across selected phones..." class="input-base">
         </div>
         <div class="form-field width-auto">
-          <label>Delay (s)</label>
+          <label for="minJitter">Delay (s)</label>
           <div class="range-inputs">
-            <input type="number" id="minJitter" value="1.0" step="0.5" min="0.5" class="input-base input-mini">
+            <input type="number" id="minJitter" value="1.0" step="0.5" min="0.5" class="input-base input-mini" aria-label="Minimum delay seconds">
             <span class="range-sep">-</span>
-            <input type="number" id="maxJitter" value="2.5" step="0.5" min="1.0" class="input-base input-mini">
+            <input type="number" id="maxJitter" value="2.5" step="0.5" min="1.0" class="input-base input-mini" aria-label="Maximum delay seconds">
           </div>
         </div>
         <div class="form-field width-auto submit-cell">
-          <button id="fireBroadcastBtn" class="btn btn-action">
+          <button type="button" id="fireBroadcastBtn" class="btn btn-action">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            <span>Send to All</span>
+            <span>Send to Selected</span>
           </button>
         </div>
       </div>
@@ -131,16 +157,36 @@
   <!-- Workspace -->
   <main class="studio-main">
     <div class="main-bar">
-      <div class="bar-title">
-        <h2 id="mainFleetTitle">Devices</h2>
-        <span class="bar-count" id="activeFilterCount">0 online</span>
+      <div class="bar-left-group">
+        <div class="bar-title">
+          <h2 id="mainFleetTitle">Devices</h2>
+          <span class="bar-count" id="activeFilterCount">0 online</span>
+        </div>
+
+        <div class="filter-pills" role="group" aria-label="Connection filter">
+          <button type="button" class="pill-btn is-active" data-filter="all">All</button>
+          <button type="button" class="pill-btn" data-filter="usb">USB</button>
+          <button type="button" class="pill-btn" data-filter="tcp">Wi-Fi</button>
+        </div>
+
+        <div class="selection-actions">
+          <button type="button" id="selectAllBtn" class="btn btn-secondary btn-xs">Select All</button>
+          <button type="button" id="deselectAllBtn" class="btn btn-secondary btn-xs">Deselect</button>
+          <span id="selectedCountBadge" class="bar-count">0 mirrored</span>
+        </div>
       </div>
+
       <div class="quick-type-inline">
-        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Type text into open screen on all phones...">
-        <button id="quickTypeSendBtn" class="btn btn-secondary btn-sm">Type</button>
-        <button id="quickTypeEnterBtn" class="btn btn-secondary btn-sm">Type &amp; Enter</button>
+        <input type="text" id="quickTypeInput" class="input-base input-sm" placeholder="Type text into active field on selected phones (supports emojis)...">
+        <button type="button" id="quickTypeSendBtn" class="btn btn-secondary btn-sm">Type</button>
+        <button type="button" id="quickTypeEnterBtn" class="btn btn-secondary btn-sm">Type &amp; Enter</button>
       </div>
-      <span id="fleetStatusText" class="status-indicator">No Master</span>
+
+      <div class="bar-right-group">
+        <label for="cardSizeSlider" class="slider-label">Zoom</label>
+        <input type="range" id="cardSizeSlider" class="clean-slider" min="145" max="260" step="5" value="180" aria-label="Phone card size">
+        <span id="fleetStatusText" class="status-indicator">No Master</span>
+      </div>
     </div>
 
     <div id="phoneFarmGrid" class="device-grid"></div>
@@ -152,18 +198,19 @@
     <div id="feedStream" class="feed-text">Ready. Connect USB devices and click Scan Phones.</div>
   </footer>
 
-  <!-- Master Expanded Window -->
-  <div id="masterStudioModal" class="studio-modal-backdrop master-focus-backdrop">
+  <!-- Master Expanded Native Dialog -->
+  <dialog id="masterStudioModal" class="native-dialog master-dialog" closedby="any" aria-labelledby="masterFocusTitle">
     <div class="master-focus-card">
       <div class="master-focus-header">
         <div class="focus-title-group">
           <span class="focus-badge">Master</span>
-          <h3 id="masterFocusTitle">Device View</h3>
+          <h1 id="masterFocusTitle" class="dialog-title">Device View</h1>
         </div>
         <div class="focus-header-actions">
-          <button id="modalRefreshBtn" class="btn btn-secondary btn-sm">Refresh</button>
-          <button id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle">Cursor Sync: On</button>
-          <button id="closeMasterStudioBtn" class="btn-icon" title="Close">&times;</button>
+          <button type="button" id="modalRotateBtn" class="btn btn-secondary btn-sm">Rotate</button>
+          <button type="button" id="modalRefreshBtn" class="btn btn-secondary btn-sm">Refresh</button>
+          <button type="button" id="modalFollowMouseBtn" class="btn btn-secondary btn-sm active-toggle">Cursor Sync: On</button>
+          <button type="button" id="closeMasterStudioBtn" class="btn-icon" title="Close" aria-label="Close">&times;</button>
         </div>
       </div>
       <div class="master-focus-body">
@@ -174,24 +221,102 @@
           <img id="masterStudioScreen" class="master-stream-img" src="" alt="Master Screen">
           <div id="masterStudioPlaceholder" class="master-stream-placeholder">
             <p style="font-weight:600; font-size:13px;">Waiting for video frame...</p>
-            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Stream will start automatically</p>
+            <p style="font-size:11px; color:var(--text-muted); margin-top:4px;">Hardware H.264 stream will start automatically</p>
           </div>
         </div>
       </div>
       <div id="modalQuickTypeBar" class="modal-quick-type">
-        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type text to all phones...">
-        <button id="modalQuickSendBtn" class="btn btn-secondary btn-sm">Type</button>
-        <button id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type &amp; Enter</button>
+        <input type="text" id="modalQuickInput" class="input-base input-sm" placeholder="Type text to selected phones...">
+        <button type="button" id="modalQuickSendBtn" class="btn btn-secondary btn-sm">Type</button>
+        <button type="button" id="modalQuickEnterBtn" class="btn btn-action btn-sm">Type &amp; Enter</button>
       </div>
       <div id="modalAndroidNav" class="android-soft-nav">
-        <button class="android-nav-btn modal-adb-key" data-key="4">Back</button>
-        <button class="android-nav-btn modal-adb-key" data-key="3">Home</button>
-        <button class="android-nav-btn modal-adb-key" data-key="187">Recent</button>
-        <button class="android-nav-btn modal-adb-key" data-key="66">Enter</button>
-        <button class="android-nav-btn modal-adb-key" data-key="224">Wake</button>
+        <button type="button" class="android-nav-btn modal-adb-key" data-key="4">Back</button>
+        <button type="button" class="android-nav-btn modal-adb-key" data-key="3">Home</button>
+        <button type="button" class="android-nav-btn modal-adb-key" data-key="187">Recent</button>
+        <button type="button" class="android-nav-btn modal-adb-key" data-key="66">Enter</button>
+        <button type="button" class="android-nav-btn modal-adb-key" data-key="224">Wake</button>
       </div>
     </div>
-  </div>
+  </dialog>
+
+  <!-- Mirror Settings & Wi-Fi Connect Native Dialog -->
+  <dialog id="mirrorSettingsDialog" class="native-dialog compact-dialog" closedby="any" aria-labelledby="settingsDialogTitle">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="settingsDialogTitle" class="dialog-title">Mirror &amp; Connection Settings</h1>
+        <button type="button" id="closeSettingsDialogBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div class="dialog-body">
+        <div class="settings-section">
+          <div class="section-heading">Performance Preset</div>
+          <div class="preset-row">
+            <button type="button" class="btn btn-secondary btn-sm preset-btn is-active" data-preset="smooth">Smooth 60fps</button>
+            <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="ultra">HD Quality</button>
+            <button type="button" class="btn btn-secondary btn-sm preset-btn" data-preset="farm20">20-Phone Low-CPU</button>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <div class="setting-field">
+            <div class="setting-head">
+              <label for="masterResSlider">Master Resolution</label>
+              <span id="masterResVal" class="mono-val">960p</span>
+            </div>
+            <input type="range" id="masterResSlider" class="clean-slider" min="480" max="1440" step="120" value="960">
+          </div>
+          <div class="setting-field">
+            <div class="setting-head">
+              <label for="masterFpsSlider">Master Frame Rate</label>
+              <span id="masterFpsVal" class="mono-val">60 FPS</span>
+            </div>
+            <input type="range" id="masterFpsSlider" class="clean-slider" min="15" max="60" step="5" value="60">
+          </div>
+          <div class="setting-field">
+            <div class="setting-head">
+              <label for="slaveResSlider">Slave Resolution</label>
+              <span id="slaveResVal" class="mono-val">480p</span>
+            </div>
+            <input type="range" id="slaveResSlider" class="clean-slider" min="240" max="960" step="60" value="480">
+          </div>
+          <div class="setting-field">
+            <div class="setting-head">
+              <label for="slaveFpsSlider">Slave Frame Rate</label>
+              <span id="slaveFpsVal" class="mono-val">30 FPS</span>
+            </div>
+            <input type="range" id="slaveFpsSlider" class="clean-slider" min="10" max="60" step="5" value="30">
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <label for="wifiIpInput" class="section-heading">Connect Phone over Wi-Fi ADB</label>
+          <div class="wifi-connect-row">
+            <input type="text" id="wifiIpInput" class="input-base input-sm" placeholder="192.168.1.50:5555">
+            <button type="button" id="connectWifiBtn" class="btn btn-primary btn-sm">Connect IP</button>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" id="applyStreamSettingsBtn" class="btn btn-action">Apply &amp; Restart Streams</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Fault Diagnostics Native Dialog -->
+  <dialog id="faultDialog" class="native-dialog compact-dialog" closedby="any" aria-labelledby="faultDialogTitle">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="faultDialogTitle" class="dialog-title">System &amp; Device Fault Check</h1>
+        <button type="button" id="closeFaultDialogBtn" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div id="faultReportBody" class="dialog-body fault-list">
+        <p class="field-hint">Running checks...</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" id="reRunFaultBtn" class="btn btn-secondary btn-sm">Re-check</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Access Locked Overlay -->
   <div id="licenseLockOverlay" class="license-lock-overlay" style="display: none;">
@@ -209,7 +334,7 @@
         <code id="lockDeviceIdCode">--</code>
       </div>
       <div class="lock-actions">
-        <button id="retryLicenseBtn" class="btn btn-primary">Retry Verification</button>
+        <button type="button" id="retryLicenseBtn" class="btn btn-primary">Retry Verification</button>
       </div>
     </div>
   </div>

@@ -4,7 +4,17 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { AntiBanGuard } from '../src/core/AntiBanGuard.js';
-import { AdbFleetBridge } from '../src/core/AdbFleetBridge.js';
+import { AdbFleetBridge, STREAM_PRESETS } from '../src/core/AdbFleetBridge.js';
+import {
+  ScrcpyVideoParser,
+  encodeTouchPacket,
+  encodeScrollPacket,
+  encodeKeycodePacket,
+  encodeTextPacket,
+  encodeSetClipboardPacket,
+  TOUCH_ACTION,
+  KEY_ACTION
+} from '../src/core/ScrcpyStream.js';
 import { SessionManager } from '../src/core/SessionManager.js';
 
 test('AntiBanGuard.sanitizeTarget rejects invalid inputs and formats valid ones', () => {
@@ -174,4 +184,125 @@ test('SessionManager preserves puppeteer folder and blocks path traversal', asyn
 
   await assert.rejects(() => sm.initSession('../..'), /Valid sessionId is required/);
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Scrcpy binary encoders produce exact scrcpy 5.2 wire packets', () => {
+  const touchDown = encodeTouchPacket({
+    action: TOUCH_ACTION.DOWN,
+    x: 540,
+    y: 1200,
+    width: 1080,
+    height: 2400,
+    pressure: 1.0
+  });
+  assert.equal(touchDown.length, 32);
+  assert.equal(touchDown.readUInt8(0), 2);
+  assert.equal(touchDown.readUInt8(1), 0);
+  assert.equal(touchDown.readBigInt64BE(2), -2n);
+  assert.equal(touchDown.readInt32BE(10), 540);
+  assert.equal(touchDown.readInt32BE(14), 1200);
+  assert.equal(touchDown.readUInt16BE(18), 1080);
+  assert.equal(touchDown.readUInt16BE(20), 2400);
+  assert.equal(touchDown.readUInt16BE(22), 0xffff);
+
+  const touchUp = encodeTouchPacket({
+    action: TOUCH_ACTION.UP,
+    x: 540,
+    y: 1200,
+    width: 1080,
+    height: 2400
+  });
+  assert.equal(touchUp.readUInt16BE(22), 0);
+
+  const scroll = encodeScrollPacket({ x: 100, y: 200, width: 1080, height: 1920, hScroll: 0, vScroll: -4 });
+  assert.equal(scroll.length, 21);
+  assert.equal(scroll.readUInt8(0), 3);
+  assert.ok(scroll.readInt16BE(15) < 0);
+
+  const key = encodeKeycodePacket({ action: KEY_ACTION.DOWN, keycode: 4 });
+  assert.equal(key.length, 14);
+  assert.equal(key.readUInt8(0), 0);
+  assert.equal(key.readInt32BE(2), 4);
+
+  const txt = encodeTextPacket('hello');
+  assert.equal(txt.length, 10);
+  assert.equal(txt.readUInt8(0), 1);
+  assert.equal(txt.readUInt32BE(1), 5);
+
+  const clip = encodeSetClipboardPacket('Hi 🔥', { sequence: 7n, paste: true });
+  assert.equal(clip.readUInt8(0), 9);
+  assert.equal(clip.readBigInt64BE(1), 7n);
+  assert.equal(clip.readUInt8(9), 1);
+  assert.equal(clip.subarray(14).toString('utf8'), 'Hi 🔥');
+});
+
+test('ScrcpyVideoParser handles split chunks, config flag, and keyframe flag accurately', () => {
+  const parser = new ScrcpyVideoParser();
+  const metas = [];
+  const packets = [];
+  parser.on('stream_meta', (m) => metas.push(m));
+  parser.on('packet', (p) => packets.push(p));
+
+  const dummy = Buffer.from([0x00]);
+  const streamMeta = Buffer.alloc(12);
+  streamMeta.write('h264', 0, 'ascii');
+  streamMeta.writeUInt32BE(960, 4);
+  streamMeta.writeUInt32BE(1920, 8);
+
+  const cfgPayload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1e]);
+  const cfgHeader = Buffer.alloc(12);
+  cfgHeader.writeBigUInt64BE(1n << 63n, 0);
+  cfgHeader.writeUInt32BE(cfgPayload.length, 8);
+
+  const idrPayload = Buffer.from([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
+  const idrHeader = Buffer.alloc(12);
+  idrHeader.writeBigUInt64BE((1n << 62n) | 12345n, 0);
+  idrHeader.writeUInt32BE(idrPayload.length, 8);
+
+  const full = Buffer.concat([dummy, streamMeta, cfgHeader, cfgPayload, idrHeader, idrPayload]);
+  // Feed byte-by-byte in awkward slices to verify streaming boundary handling
+  parser.push(full.subarray(0, 5));
+  parser.push(full.subarray(5, 19));
+  parser.push(full.subarray(19, 36));
+  parser.push(full.subarray(36));
+
+  assert.equal(metas.length, 1);
+  assert.deepEqual(metas[0], { codec: 'h264', width: 960, height: 1920 });
+  assert.equal(packets.length, 2);
+  assert.equal(packets[0].isConfig, true);
+  assert.equal(packets[0].isKeyFrame, false);
+  assert.deepEqual(packets[0].data, cfgPayload);
+  assert.equal(packets[1].isConfig, false);
+  assert.equal(packets[1].isKeyFrame, true);
+  assert.equal(packets[1].pts, 12345);
+  assert.deepEqual(packets[1].data, idrPayload);
+});
+
+test('AdbFleetBridge diagnostics, presets, and real-time scrcpy touch routing work', async () => {
+  const problems = AdbFleetBridge.parseProblemLines(
+    'List of devices attached\nABC123 unauthorized transport_id:1\nXYZ789 offline transport_id:2\n'
+  );
+  assert.equal(problems.length, 2);
+  assert.equal(problems[0].state, 'unauthorized');
+
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('DEV1', { serial: 'DEV1', resolution: { width: 1080, height: 1920 }, status: 'online' });
+  const sentTouches = [];
+  bridge.scrcpyStreams.set('DEV1', {
+    width: 540,
+    height: 960,
+    stopped: false,
+    isControlConnected: () => true,
+    sendTouch: (action, x, y) => { sentTouches.push({ action, x, y }); return true; },
+    stop: () => {}
+  });
+
+  const res = bridge.touchEvent(TOUCH_ACTION.MOVE, 50, 25, ['DEV1']);
+  assert.equal(res.success, true);
+  assert.equal(res.mode, 'scrcpy');
+  assert.deepEqual(sentTouches[0], { action: TOUCH_ACTION.MOVE, x: 270, y: 240 });
+
+  const cfg = await bridge.setStreamConfig({ preset: 'farm20' });
+  assert.equal(cfg.slaveMaxSize, STREAM_PRESETS.farm20.slaveMaxSize);
+  bridge.destroy();
 });

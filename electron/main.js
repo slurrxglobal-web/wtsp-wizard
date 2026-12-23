@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell, dialog } from 'electron';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import updaterPkg from 'electron-updater';
@@ -216,6 +216,20 @@ ipcMain.handle('updater:install', () => {
     autoUpdater.quitAndInstall(false, true);
   });
 });
+
+ipcMain.handle('dialog:pick-file', async (_event, options = {}) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: options.title || 'Select File',
+    properties: ['openFile'],
+    filters: Array.isArray(options.filters) ? options.filters : [{ name: 'All Files', extensions: ['*'] }]
+  });
+  if (res.canceled || !res.filePaths || res.filePaths.length === 0) return null;
+  return res.filePaths[0];
+});
+
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
 
 app.whenReady().then(() => {
   configureAutoUpdater();
