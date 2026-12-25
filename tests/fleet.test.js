@@ -582,3 +582,47 @@ test('broadcastWhatsApp reuses post-open UI dump for Send tap and marks failure 
   assert.equal(keyEvents.length, 0);
   bridge.destroy();
 });
+
+test('setScreenPower & wakeAllScreens restore stuck powerMode=Off display with SurfaceFlinger fallback', async () => {
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('DEV1', { serial: 'DEV1', model: 'SM-A135F', resolution: { width: 1080, height: 2408 }, status: 'online' });
+
+  const powerCalls = [];
+  const keyEvents = [];
+  let sfPowerOff = true;
+
+  bridge.scrcpyStreams.set('DEV1', {
+    width: 1080,
+    height: 2408,
+    stopped: false,
+    isControlConnected: () => true,
+    setDisplayPower: (on) => { powerCalls.push(Boolean(on)); return true; },
+    tapKey: (code) => { keyEvents.push(code); return true; },
+    stop: () => {}
+  });
+
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('dumpsys SurfaceFlinger')) {
+      return Buffer.from(`Display 0 (internal, primary)\n   powerMode=${sfPowerOff ? 'Off' : 'On'}\n`);
+    }
+    if (args.includes('keyevent')) {
+      keyEvents.push(Number(args.at(-1)));
+      if (Number(args.at(-1)) === 26 && keyEvents.filter(k => k === 26).length >= 2) {
+        sfPowerOff = false;
+      }
+    }
+    return Buffer.from('OK');
+  };
+
+  await bridge.setScreenPower(false, ['DEV1']);
+  assert.equal(powerCalls[0], false);
+
+  await bridge.setScreenPower(true, ['DEV1']);
+  assert.equal(powerCalls[1], true);
+  // Because SurfaceFlinger stayed Off, fallback power-key recovery (26 twice) + wake (224) ran
+  assert.equal(keyEvents.filter(k => k === 26).length, 2);
+  assert.ok(keyEvents.includes(224));
+
+  bridge.destroy();
+});

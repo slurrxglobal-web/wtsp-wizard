@@ -1271,8 +1271,14 @@ document.querySelectorAll('.modal-adb-key').forEach(btn => {
     e.stopPropagation();
     const keyCode = parseInt(btn.getAttribute('data-key'), 10);
     const targets = getMirrorTargets();
+    if (keyCode === 224) {
+      socket.emit('adb_wake_all', { targetSerials: targets });
+      setPhysicalScreenStateUI(false);
+      logFeed(`Restored & woke ${targets.length} screen(s)`);
+      return;
+    }
     socket.emit('adb_key', { keyCode, targetSerials: targets });
-    const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : keyCode === 187 ? 'Apps' : keyCode === 224 ? 'Wake' : 'Enter';
+    const keyName = keyCode === 4 ? 'Back' : keyCode === 3 ? 'Home' : keyCode === 187 ? 'Apps' : 'Enter';
     logFeed(`Sent [${keyName}] to ${targets.length} phone(s)`);
   });
 });
@@ -1379,14 +1385,18 @@ if (deselectAllBtn) {
   });
 }
 
+function setPhysicalScreenStateUI(off) {
+  isPhysicalScreenOff = Boolean(off);
+  if (screenPowerBtn) screenPowerBtn.classList.toggle('is-active', isPhysicalScreenOff);
+  if (screenPowerLabelEl) screenPowerLabelEl.textContent = isPhysicalScreenOff ? 'Screen On' : 'Screen Off';
+}
+
 if (screenPowerBtn) {
   screenPowerBtn.addEventListener('click', () => {
     const targets = getBatchActionTargets();
     if (targets.length === 0) return;
-    isPhysicalScreenOff = !isPhysicalScreenOff;
+    setPhysicalScreenStateUI(!isPhysicalScreenOff);
     socket.emit('adb_screen_power', { on: !isPhysicalScreenOff, targetSerials: targets });
-    screenPowerBtn.classList.toggle('is-active', isPhysicalScreenOff);
-    if (screenPowerLabelEl) screenPowerLabelEl.textContent = isPhysicalScreenOff ? 'Screen On' : 'Screen Off';
     logFeed(isPhysicalScreenOff
       ? `Physical screens turned OFF (saving battery) on ${targets.length} phone(s)`
       : `Physical screens restored ON on ${targets.length} phone(s)`);
@@ -1482,6 +1492,7 @@ window.addEventListener('keydown', (e) => {
 
 function triggerSystemRefresh() {
   logFeed('Refreshing ADB and restarting H.264 streams...');
+  setPhysicalScreenStateUI(false);
   lastAdbScreenshots.clear();
   for (const r of videoRenderers.values()) r.destroy();
   videoRenderers.clear();
@@ -1499,7 +1510,8 @@ if (modalRefreshBtn) modalRefreshBtn.addEventListener('click', triggerSystemRefr
 if (wakeAdbBtn) {
   wakeAdbBtn.addEventListener('click', () => {
     const targets = getBatchActionTargets();
-    logFeed(`Waking ${targets.length} screen(s)...`);
+    setPhysicalScreenStateUI(false);
+    logFeed(`Restoring & waking ${targets.length} screen(s)...`);
     socket.emit('adb_wake_all', { targetSerials: targets });
   });
 }

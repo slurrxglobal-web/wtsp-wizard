@@ -751,18 +751,61 @@ export class AdbFleetBridge extends EventEmitter {
     return { success: true };
   }
 
+  async _isDisplayPowerOff(serial) {
+    try {
+      const out = await this._runAdbArgs(['-s', serial, 'shell', 'dumpsys', 'SurfaceFlinger'], 2500);
+      const text = out.toString('utf8');
+      const match = text.match(/Display 0\b[\s\S]{0,160}?powerMode=(\w+)/i) || text.match(/powerMode=(\w+)/i);
+      return match ? match[1].toLowerCase() === 'off' : false;
+    } catch {
+      return false;
+    }
+  }
+
+  async _forceRestoreDisplayPower(serial) {
+    let restored = false;
+    const stream = this.scrcpyStreams.get(serial);
+    if (stream && stream.isControlConnected() && stream.setDisplayPower(true)) {
+      restored = true;
+      await new Promise(r => setTimeout(r, 220));
+    }
+    if (!restored || await this._isDisplayPowerOff(serial)) {
+      // Fallback: cycle POWER key so Android DisplayPowerController restores SurfaceFlinger POWER_MODE_NORMAL
+      await this._execShellInput(serial, ['input', 'keyevent', '26']);
+      await new Promise(r => setTimeout(r, 550));
+      await this._execShellInput(serial, ['input', 'keyevent', '26']);
+      await new Promise(r => setTimeout(r, 250));
+      restored = true;
+    }
+    return restored;
+  }
+
   async wakeAllScreens(targetSerials = null) {
-    return this.mirrorKey(224, targetSerials);
+    const targets = this._resolveTargets(targetSerials);
+    if (targets.length === 0) return { success: false, count: 0 };
+    await Promise.all(targets.map(s => this._forceRestoreDisplayPower(s)));
+    await this.mirrorKey(224, targets);
+    return { success: true, count: targets.length };
   }
 
   async setScreenPower(on, targetSerials = null) {
     const targets = this._resolveTargets(targetSerials);
     if (targets.length === 0) return { success: false, message: 'No devices connected' };
     let count = 0;
-    for (const serial of targets) {
-      const stream = this.scrcpyStreams.get(serial);
-      if (stream && stream.isControlConnected() && stream.setDisplayPower(Boolean(on))) {
-        count++;
+    if (on) {
+      await Promise.all(
+        targets.map(async (serial) => {
+          const ok = await this._forceRestoreDisplayPower(serial);
+          if (ok) count++;
+        })
+      );
+      await this.mirrorKey(224, targets);
+    } else {
+      for (const serial of targets) {
+        const stream = this.scrcpyStreams.get(serial);
+        if (stream && stream.isControlConnected() && stream.setDisplayPower(false)) {
+          count++;
+        }
       }
     }
     return { success: count > 0, count };

@@ -355,6 +355,7 @@ export class ScrcpyDeviceStream extends EventEmitter {
     this.controlSock = null;
     this.controlReady = false;
     this.stopped = false;
+    this.displayTurnedOff = false;
     this.packetCount = 0;
 
     this.width = 0;
@@ -441,7 +442,7 @@ export class ScrcpyDeviceStream extends EventEmitter {
       'log_level=info',
       'audio=false',
       'control=true',
-      'cleanup=false',
+      'cleanup=true',
       `max_fps=${this.maxFps}`,
       `video_bit_rate=${this.bitRate}`,
       'tunnel_forward=true',
@@ -629,7 +630,9 @@ export class ScrcpyDeviceStream extends EventEmitter {
   }
 
   setDisplayPower(on) {
-    return this._writeControl(encodeSetDisplayPowerPacket(on));
+    const ok = this._writeControl(encodeSetDisplayPowerPacket(on));
+    if (ok) this.displayTurnedOff = !on;
+    return ok;
   }
 
   rotateDevice() {
@@ -659,6 +662,10 @@ export class ScrcpyDeviceStream extends EventEmitter {
 
   stop() {
     if (this.stopped) return;
+    if (this.displayTurnedOff && this.controlSock && this.controlSock.writable) {
+      try { this.controlSock.write(encodeSetDisplayPowerPacket(true)); } catch {}
+      this.displayTurnedOff = false;
+    }
     this.stopped = true;
     this.controlReady = false;
     try { if (this.controlSock) this.controlSock.destroy(); } catch {}
