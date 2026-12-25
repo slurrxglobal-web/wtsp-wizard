@@ -505,3 +505,80 @@ test('broadcastWhatsApp all_clones skips unregistered clone, reassigns number, a
   assert.ok(sentUrls.every(x => x.user === 0));
   bridge.destroy();
 });
+
+test('broadcastWhatsApp reuses post-open UI dump for Send tap and marks failure honestly when Send is missing', async () => {
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('DEV1', {
+    serial: 'DEV1',
+    model: 'SM-A135F',
+    resolution: { width: 1080, height: 2408 },
+    status: 'online'
+  });
+
+  let dumpCount = 0;
+  const taps = [];
+  const keyEvents = [];
+  let mode = 'samsung_w4b';
+
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('uiautomator')) {
+      dumpCount++;
+      if (mode === 'samsung_w4b') {
+        return Buffer.from(
+          '<hierarchy><node index="0" bounds="[929,2142][1055,2217]" resource-id="com.whatsapp.w4b:id/send" content-desc="Send" clickable="true" /></hierarchy>'
+        );
+      }
+      if (mode === 'not_registered') {
+        return Buffer.from(
+          '<hierarchy><node text="The phone number +9199999 isn\'t on WhatsApp." bounds="[100,800][900,950]" /></hierarchy>'
+        );
+      }
+      return Buffer.from('<hierarchy><node text="Composer still loading" bounds="[0,0][100,100]" /></hierarchy>');
+    }
+    if (args.includes('tap')) taps.push(args.slice(-2));
+    if (args.includes('keyevent')) keyEvents.push(args.at(-1));
+    return Buffer.from('OK');
+  };
+
+  // Case 1: Send found in postNodes -> taps immediately without a redundant 2nd dump
+  const okRes = await bridge.broadcastWhatsApp({
+    target: '917668638453',
+    message: 'Hello test',
+    minDelay: 10,
+    maxDelay: 10,
+    autoSend: true,
+    targetSerials: ['DEV1']
+  });
+  assert.equal(okRes.summary.succeeded, 1);
+  assert.equal(dumpCount, 1);
+  assert.deepEqual(taps[0], ['992', '2180']);
+  assert.equal(keyEvents.length, 0);
+
+  // Case 2: Number not on WhatsApp -> fails accurately
+  mode = 'not_registered';
+  const badNumRes = await bridge.broadcastWhatsApp({
+    target: '919999999999',
+    message: 'Hi',
+    minDelay: 10,
+    maxDelay: 10,
+    autoSend: true,
+    targetSerials: ['DEV1']
+  });
+  assert.equal(badNumRes.results[0].status, 'failed');
+  assert.match(badNumRes.results[0].error, /not registered on WhatsApp/i);
+
+  // Case 3: Missing Send button -> returns false cleanly (no keyevent 66 newline bug) & marks failed
+  mode = 'missing';
+  const noSendRes = await bridge.broadcastWhatsApp({
+    target: '917668638453',
+    message: 'Hi',
+    minDelay: 10,
+    maxDelay: 10,
+    autoSend: true,
+    targetSerials: ['DEV1']
+  });
+  assert.equal(noSendRes.results[0].status, 'failed');
+  assert.equal(keyEvents.length, 0);
+  bridge.destroy();
+});

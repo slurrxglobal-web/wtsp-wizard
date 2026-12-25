@@ -240,7 +240,7 @@ export class WhatsAppAndroidBot {
 
   async _dumpNodes(serial) {
     try {
-      const xmlBuf = await this.adb._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 3500);
+      const xmlBuf = await this.adb._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 7000);
       return parseUiNodes(xmlBuf.toString('utf8'));
     } catch {
       return [];

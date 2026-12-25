@@ -1014,23 +1014,57 @@ export class AdbFleetBridge extends EventEmitter {
     };
   }
 
-  async _tapWhatsAppSendButton(serial) {
-    try {
-      const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 2500);
-      const xml = xmlBuf.toString('utf8');
-      const nodeMatch =
-        xml.match(/<node[^>]*resource-id="com\.whatsapp(?:\.w4b)?:id\/send"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) ||
-        xml.match(/<node[^>]*content-desc="Send"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+  async _tapWhatsAppSendButton(serial, cachedNodes = null) {
+    const findSendNode = (nodes) => {
+      if (!Array.isArray(nodes) || nodes.length === 0) return null;
+      return (
+        nodes.find(n => /(?:^|:)id\/send$/i.test(n.resourceId || '') && n.bounds?.x2 > n.bounds?.x1) ||
+        nodes.find(n => (n.contentDesc || '').trim().toLowerCase() === 'send' && n.bounds?.x2 > n.bounds?.x1) ||
+        nodes.find(n => /(?:^|:)id\/send_container$/i.test(n.resourceId || '') && n.bounds?.x2 > n.bounds?.x1) ||
+        null
+      );
+    };
 
-      if (nodeMatch) {
-        const cx = Math.round((parseInt(nodeMatch[1], 10) + parseInt(nodeMatch[3], 10)) / 2);
-        const cy = Math.round((parseInt(nodeMatch[2], 10) + parseInt(nodeMatch[4], 10)) / 2);
-        await this._execShellInput(serial, ['input', 'tap', String(cx), String(cy)]);
-        return true;
+    const detectBlockerError = (nodes) => {
+      if (!Array.isArray(nodes) || nodes.length === 0) return null;
+      const joined = nodes.map(n => `${n.text || ''} ${n.contentDesc || ''}`).join(' ').toLowerCase();
+      if (joined.includes("isn't on whatsapp") || joined.includes('not on whatsapp') || joined.includes('phone number shared via url is invalid')) {
+        return 'Number is not registered on WhatsApp';
       }
-    } catch {}
+      return null;
+    };
 
-    await this._execShellInput(serial, ['input', 'keyevent', '66']);
+    const tapSendNode = async (node) => {
+      const cx = node.bounds.cx;
+      const cy = node.bounds.cy;
+      await this._execShellInput(serial, ['input', 'tap', String(cx), String(cy)]);
+      await new Promise(r => setTimeout(r, 350));
+      return true;
+    };
+
+    const cachedBlocker = detectBlockerError(cachedNodes);
+    if (cachedBlocker) throw new Error(cachedBlocker);
+
+    const cachedMatch = findSendNode(cachedNodes);
+    if (cachedMatch) {
+      return tapSendNode(cachedMatch);
+    }
+
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const nodes = await this._dumpUiNodesSafe(serial, 7000);
+      const blocker = detectBlockerError(nodes);
+      if (blocker) throw new Error(blocker);
+
+      const node = findSendNode(nodes);
+      if (node) {
+        return tapSendNode(node);
+      }
+      if (attempt < maxAttempts - 1) {
+        await new Promise(r => setTimeout(r, 650));
+      }
+    }
+
     return false;
   }
 
@@ -1062,9 +1096,9 @@ export class AdbFleetBridge extends EventEmitter {
     return { aborted: true };
   }
 
-  async _dumpUiNodesSafe(serial) {
+  async _dumpUiNodesSafe(serial, timeoutMs = 7000) {
     try {
-      const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], 2800);
+      const xmlBuf = await this._runAdbArgs(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'], timeoutMs);
       return parseUiNodes(xmlBuf.toString('utf8'));
     } catch {
       return [];
@@ -1214,19 +1248,25 @@ export class AdbFleetBridge extends EventEmitter {
             ...(instance?.packageName ? ['-p', instance.packageName] : [])
           ];
           await this._runAdbArgs(amArgs, 6000);
-          await new Promise(r => setTimeout(r, 2000));
-          const postNodes = await this._dumpUiNodesSafe(serial);
+          await new Promise(r => setTimeout(r, 1800));
+          const postNodes = await this._dumpUiNodesSafe(serial, 7000);
           if (postNodes.length > 0 && isWhatsAppLoginScreen(postNodes)) {
             throw new Error(`${instance.label} requires login`);
           }
           if (autoSend) {
-            await this._tapWhatsAppSendButton(serial);
+            const sentOk = await this._tapWhatsAppSendButton(serial, postNodes);
+            if (!sentOk) {
+              throw new Error('Could not find or tap WhatsApp Send button');
+            }
           }
         } else {
           await this.mirrorText(parsedText, [serial]);
-          await new Promise(r => setTimeout(r, 350));
+          await new Promise(r => setTimeout(r, 650));
           if (autoSend) {
-            await this._tapWhatsAppSendButton(serial);
+            const sentOk = await this._tapWhatsAppSendButton(serial);
+            if (!sentOk) {
+              throw new Error('Could not find or tap WhatsApp Send button');
+            }
           }
         }
 
