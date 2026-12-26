@@ -1148,6 +1148,92 @@ export class AdbFleetBridge extends EventEmitter {
     }
   }
 
+  async _getForegroundWhatsApp(serial) {
+    try {
+      const out = await this._runAdbArgs(['-s', serial, 'shell', 'dumpsys', 'activity', 'top-resumed'], 1800);
+      const text = out.toString('utf8');
+      const m = text.match(/ActivityRecord\{[^\s]+\s+u(\d+)\s+([a-zA-Z0-9_.]+)\//);
+      if (m && isWhatsAppPackage(m[2])) {
+        return { userId: parseInt(m[1], 10), packageName: m[2] };
+      }
+    } catch {}
+    try {
+      const out = await this._runAdbArgs(['-s', serial, 'shell', 'dumpsys', 'window', 'windows'], 1800);
+      const text = out.toString('utf8');
+      const m = text.match(/(?:mCurrentFocus|mFocusedApp)=.*?\s+(?:u(\d+)\s+)?([a-zA-Z0-9_.]+)\//);
+      if (m && isWhatsAppPackage(m[2])) {
+        return { userId: m[1] ? parseInt(m[1], 10) : 0, packageName: m[2] };
+      }
+    } catch {}
+    return null;
+  }
+
+  async _resolveOpenWithChooser(serial, nodes, preferInstance = null) {
+    if (!Array.isArray(nodes) || nodes.length === 0) return nodes;
+    const isChooserHeader = (n) => {
+      const t = (n.text || '').trim().toLowerCase();
+      const id = (n.resourceId || '').toLowerCase();
+      return (
+        /^(?:open with|complete action using|open using|choose an app|select app)$/.test(t) ||
+        id.includes('resolver_list') ||
+        id.includes('vivo_resolver') ||
+        id.includes('oppo_resolver') ||
+        id.includes('chooser_header')
+      );
+    };
+    const isWhatsAppChatVisible = nodes.some(n => /:(?:id\/entry|id\/send|id\/conversation_contact_name)$/i.test(n.resourceId || ''));
+    if (isWhatsAppChatVisible) return nodes;
+
+    const headerNode = nodes.find(isChooserHeader);
+    const waRows = nodes.filter(n => {
+      const t = (n.text || '').trim();
+      if (!t || !/whatsapp/i.test(t)) return false;
+      if (/^(?:open with|complete action using|open using|just once|always|once)/i.test(t)) return false;
+      if (headerNode && headerNode.bounds && n.bounds && n.bounds.y1 < headerNode.bounds.y1) return false;
+      return n.bounds?.x2 > n.bounds?.x1;
+    });
+
+    if (!headerNode && waRows.length < 2) return nodes;
+    if (waRows.length === 0) return nodes;
+
+    const wantClone = Number(preferInstance?.userId) > 0;
+    const wantBiz = preferInstance?.packageName === 'com.whatsapp.w4b';
+    const wantNormal = preferInstance?.packageName === 'com.whatsapp';
+
+    const scoreRow = (n) => {
+      const t = (n.text || '').trim();
+      const lower = t.toLowerCase();
+      const isCloneText = /^ii[-\s]|dual|clone/i.test(t);
+      const isBizText = lower.includes('business');
+      let score = 0;
+      if (wantClone === isCloneText) score += 20;
+      else score -= 10;
+      if (wantBiz && isBizText) score += 15;
+      if (wantNormal && !isBizText) score += 15;
+      if (!wantBiz && !wantNormal && !isCloneText) score += 5;
+      return score;
+    };
+
+    waRows.sort((a, b) => scoreRow(b) - scoreRow(a));
+    const chosen = waRows[0];
+    await this._execShellInput(serial, ['input', 'tap', String(chosen.bounds.cx), String(chosen.bounds.cy)]);
+    await new Promise(r => setTimeout(r, 950));
+
+    let nextNodes = await this._dumpUiNodesSafe(serial, 7000);
+    const justOnceBtn = nextNodes.find(n => {
+      const t = (n.text || '').trim().toLowerCase();
+      const id = (n.resourceId || '').toLowerCase();
+      return (t === 'just once' || t === 'once' || id.endsWith(':id/button_once')) && n.bounds?.x2 > n.bounds?.x1;
+    });
+    if (justOnceBtn) {
+      await this._execShellInput(serial, ['input', 'tap', String(justOnceBtn.bounds.cx), String(justOnceBtn.bounds.cy)]);
+      await new Promise(r => setTimeout(r, 1400));
+      nextNodes = await this._dumpUiNodesSafe(serial, 7000);
+    }
+
+    return nextNodes;
+  }
+
   async broadcastWhatsApp({
     target = '',
     targets = null,
@@ -1282,17 +1368,29 @@ export class AdbFleetBridge extends EventEmitter {
         }
 
         if (recipient) {
+          let targetPkg = instance?.packageName || null;
+          let targetUid = targetPkg && Number.isFinite(Number(instance?.userId)) ? Number(instance.userId) : null;
+
+          if (!targetPkg && waAccountMode === 'active') {
+            const fg = await this._getForegroundWhatsApp(serial);
+            if (fg) {
+              targetPkg = fg.packageName;
+              targetUid = fg.userId;
+            }
+          }
+
           const waUrl = `https://wa.me/${recipient}?text=${encodeURIComponent(parsedText)}`;
           const amArgs = [
             '-s', serial, 'shell', 'am', 'start',
-            ...(Number(instance?.userId) > 0 ? ['--user', String(instance.userId)] : []),
+            ...(targetUid !== null ? ['--user', String(targetUid)] : []),
             '-a', 'android.intent.action.VIEW',
             '-d', waUrl,
-            ...(instance?.packageName ? ['-p', instance.packageName] : [])
+            ...(targetPkg ? ['-p', targetPkg] : [])
           ];
           await this._runAdbArgs(amArgs, 6000);
           await new Promise(r => setTimeout(r, 1800));
-          const postNodes = await this._dumpUiNodesSafe(serial, 7000);
+          let postNodes = await this._dumpUiNodesSafe(serial, 7000);
+          postNodes = await this._resolveOpenWithChooser(serial, postNodes, instance);
           if (postNodes.length > 0 && isWhatsAppLoginScreen(postNodes)) {
             throw new Error(`${instance.label} requires login`);
           }

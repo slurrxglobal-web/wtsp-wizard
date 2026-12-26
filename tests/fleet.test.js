@@ -626,3 +626,87 @@ test('setScreenPower & wakeAllScreens restore stuck powerMode=Off display with S
 
   bridge.destroy();
 });
+
+test('broadcastWhatsApp detects foreground WhatsApp/clone and auto-resolves Vivo/Android Open-with chooser', async () => {
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('V2040', { serial: 'V2040', model: 'V2040', resolution: { width: 1080, height: 2400 }, status: 'online' });
+
+  const amStarts = [];
+  const taps = [];
+  let chooserDismissed = false;
+
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('top-resumed')) {
+      return Buffer.from('ResumedActivity: ActivityRecord{abc u999 com.whatsapp.w4b/.Main}');
+    }
+    if (cmd.includes('am start')) {
+      amStarts.push(args);
+      return Buffer.from('OK');
+    }
+    return Buffer.from('');
+  };
+
+  const fgRes = await bridge._getForegroundWhatsApp('V2040');
+  assert.deepEqual(fgRes, { userId: 999, packageName: 'com.whatsapp.w4b' });
+
+  // Case A: foreground Dual App clone detected -> passes --user 999 -p com.whatsapp.w4b directly
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('top-resumed')) return Buffer.from('ActivityRecord{abc u999 com.whatsapp.w4b/.Main}');
+    if (cmd.includes('am start')) amStarts.push(args);
+    if (cmd.includes('uiautomator')) {
+      return Buffer.from('<hierarchy><node resource-id="com.whatsapp.w4b:id/send" bounds="[940,2140][1050,2220]" /></hierarchy>');
+    }
+    if (args.includes('tap')) taps.push(args.slice(-2));
+    return Buffer.from('OK');
+  };
+
+  const fgBroadcast = await bridge.broadcastWhatsApp({
+    target: '918723807306',
+    message: 'Hi',
+    minDelay: 10,
+    maxDelay: 10,
+    targetSerials: ['V2040']
+  });
+  assert.equal(fgBroadcast.summary.succeeded, 1);
+  assert.ok(amStarts[0].includes('--user'));
+  assert.equal(amStarts[0][amStarts[0].indexOf('--user') + 1], '999');
+  assert.ok(amStarts[0].includes('-p'));
+  assert.equal(amStarts[0][amStarts[0].indexOf('-p') + 1], 'com.whatsapp.w4b');
+
+  // Case B: Home screen -> Vivo "Open with" sheet appears -> auto-taps "WhatsApp Business", then Send
+  taps.length = 0;
+  bridge._runAdbArgs = async (args) => {
+    const cmd = args.join(' ');
+    if (cmd.includes('uiautomator')) {
+      if (!chooserDismissed) {
+        return Buffer.from(
+          '<hierarchy>' +
+          '<node text="Open with" bounds="[40,1500][400,1580]" />' +
+          '<node text="WhatsApp Business" bounds="[120,1650][600,1740]" />' +
+          '<node text="II-WhatsApp Business" bounds="[120,1780][600,1870]" />' +
+          '</hierarchy>'
+        );
+      }
+      return Buffer.from('<hierarchy><node resource-id="com.whatsapp.w4b:id/send" bounds="[940,2140][1050,2220]" /></hierarchy>');
+    }
+    if (args.includes('tap')) {
+      taps.push(args.slice(-2));
+      chooserDismissed = true;
+    }
+    return Buffer.from('OK');
+  };
+
+  const chooserRes = await bridge.broadcastWhatsApp({
+    target: '918723807306',
+    message: 'Hi',
+    minDelay: 10,
+    maxDelay: 10,
+    targetSerials: ['V2040']
+  });
+  assert.equal(chooserRes.summary.succeeded, 2);
+  assert.deepEqual(taps[0], ['360', '1695']); // Tapped "WhatsApp Business"
+  assert.deepEqual(taps[1], ['995', '2180']); // Then tapped Send
+  bridge.destroy();
+});

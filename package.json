@@ -1,6 +1,6 @@
 {
   "name": "wtsp-wizard",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "description": "Desktop USB Android Phone Farm & WhatsApp Fleet Controller",
   "main": "electron/main.js",
   "type": "module",
