@@ -1806,12 +1806,18 @@ document.querySelectorAll('.ctx-wa-act').forEach(btn => {
     const emoji = btn.getAttribute('data-emoji') || '👍';
     const deleteMode = btn.getAttribute('data-del') || 'me';
     const pinDuration = btn.getAttribute('data-pin') || '7 days';
+    const reportMode = btn.getAttribute('data-report-mode') || 'report_only';
+    const matchKeywords = (action === 'report' && waCtxState.targetMode === 'last')
+      ? (document.getElementById('barReportKeywords')?.value.trim() || '')
+      : '';
     closeWaContextMenu();
     dispatchWaMessageAction({
       action,
       emoji,
       deleteMode,
       pinDuration,
+      reportMode,
+      matchKeywords,
       targetMode: waCtxState.targetMode,
       xPct: waCtxState.xPct,
       yPct: waCtxState.yPct,
@@ -1891,6 +1897,24 @@ if (barForwardBtn) {
   barForwardBtn.addEventListener('click', () => {
     const forwardTarget = barForwardInputEl?.value.trim() || '';
     dispatchWaMessageAction({ action: 'forward', forwardTarget, targetMode: 'last', targetSerials: getBatchActionTargets() });
+  });
+}
+
+const barSmartReportBtn = document.getElementById('barSmartReportBtn');
+const barReportKeywordsEl = document.getElementById('barReportKeywords');
+const barReportModeSelectEl = document.getElementById('barReportModeSelect');
+if (barSmartReportBtn) {
+  barSmartReportBtn.addEventListener('click', () => {
+    const matchKeywords = barReportKeywordsEl?.value.trim() || '';
+    const reportMode = barReportModeSelectEl?.value || 'report_only';
+    dispatchWaMessageAction({
+      action: 'report',
+      reportMode,
+      matchKeywords,
+      incomingOnly: true,
+      targetMode: matchKeywords ? 'keyword' : 'last',
+      targetSerials: getBatchActionTargets()
+    });
   });
 }
 

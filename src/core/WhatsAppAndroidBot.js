@@ -91,6 +91,8 @@ export function parseUiNodes(xml) {
       resourceId: getAttr(tag, 'resource-id'),
       className: getAttr(tag, 'class'),
       clickable: getAttr(tag, 'clickable') === 'true',
+      checkable: getAttr(tag, 'checkable') === 'true',
+      checked: getAttr(tag, 'checked') === 'true',
       bounds: {
         x1,
         y1,
@@ -228,6 +230,81 @@ export function findLastMessageTarget(nodes, screenW = 1080, screenH = 1920) {
   };
 }
 
+/**
+ * Finds the bottom-most message bubble matching any given inappropriate/spam keyword(s),
+ * skipping outgoing messages with status ticks when incomingOnly is enabled.
+ */
+export function findMatchingMessageTarget(nodes, {
+  matchKeywords = '',
+  incomingOnly = true,
+  screenW = 1080,
+  screenH = 1920
+} = {}) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return null;
+
+  const keywords = String(matchKeywords || '')
+    .split(/[\r\n,|]+/)
+    .map(k => k.trim().toLowerCase())
+    .filter(Boolean);
+
+  const minY = Math.round(screenH * 0.12);
+  let maxY = Math.round(screenH * 0.86);
+  const inputEntry = nodes.find(n =>
+    n.resourceId.includes(':id/entry') || n.resourceId.includes(':id/input_layout')
+  );
+  if (inputEntry && inputEntry.bounds.y1 > minY + 120) {
+    maxY = inputEntry.bounds.y1 - 12;
+  }
+
+  // Delivery tick icons (:id/status) appear only on outgoing messages sent by the local user
+  const statusTicks = nodes.filter(n => /:id\/status$/i.test(n.resourceId || ''));
+
+  const textCandidates = nodes.filter(n => {
+    const b = n.bounds;
+    if (b.y1 < minY || b.y2 > maxY) return false;
+    if (b.x2 - b.x1 < 50 || b.y2 - b.y1 < 22) return false;
+    const rid = (n.resourceId || '').toLowerCase();
+    if (rid.includes('conversation_contact_name') || rid.includes('toolbar') || rid.includes('date_divider') || rid.includes('unread')) {
+      return false;
+    }
+    const content = `${n.text || ''} ${n.contentDesc || ''}`.trim();
+    if (!content) return false;
+
+    const looksLikeTextMsg =
+      rid.includes('message_text') ||
+      rid.includes('conversation_text') ||
+      rid.includes('caption') ||
+      (n.text && n.text.trim().length > 0 && b.x2 - b.x1 > screenW * 0.15);
+    if (!looksLikeTextMsg) return false;
+
+    if (incomingOnly) {
+      const overlapsOutgoingTick = statusTicks.some(t =>
+        t.bounds.cy >= b.y1 - 18 && t.bounds.cy <= b.y2 + 40
+      );
+      const rightAligned = b.x1 > screenW * 0.28 && b.x2 > screenW * 0.85;
+      if (overlapsOutgoingTick || rightAligned) return false;
+    }
+
+    if (keywords.length > 0) {
+      const lower = content.toLowerCase();
+      return keywords.some(kw => lower.includes(kw));
+    }
+    return true;
+  });
+
+  if (textCandidates.length === 0) return null;
+
+  textCandidates.sort((a, b) => b.bounds.y2 - a.bounds.y2);
+  const chosen = textCandidates[0];
+  return {
+    x: chosen.bounds.cx,
+    y: chosen.bounds.cy,
+    xPct: (chosen.bounds.cx / screenW) * 100,
+    yPct: (chosen.bounds.cy / screenH) * 100,
+    matchedText: (chosen.text || chosen.contentDesc || '').trim()
+  };
+}
+
 export class WhatsAppAndroidBot {
   constructor(adbBridge) {
     this.adb = adbBridge;
@@ -302,6 +379,9 @@ export class WhatsAppAndroidBot {
       forwardTarget = '',
       deleteMode = 'me',
       pinDuration = '7 days',
+      matchKeywords = '',
+      reportMode = 'report_only',
+      incomingOnly = true,
       instance = null
     } = opts;
 
@@ -320,13 +400,39 @@ export class WhatsAppAndroidBot {
 
     let pressXPct = xPct;
     let pressYPct = yPct;
+    let matchedPreview = '';
 
-    if (targetMode === 'last') {
-      const w = dev.resolution?.width || 1080;
-      const h = dev.resolution?.height || 1920;
-      const lastTarget = findLastMessageTarget(chatNodes, w, h);
+    const w = dev.resolution?.width || 1080;
+    const h = dev.resolution?.height || 1920;
+
+    if (targetMode === 'keyword' || (targetMode !== 'coords' && String(matchKeywords || '').trim().length > 0)) {
+      const matchedTarget = findMatchingMessageTarget(chatNodes, {
+        matchKeywords,
+        incomingOnly,
+        screenW: w,
+        screenH: h
+      });
+      if (!matchedTarget) {
+        return {
+          serial,
+          action,
+          status: 'skipped',
+          reason: String(matchKeywords || '').trim()
+            ? `No incoming message matched keywords (${String(matchKeywords).trim()})`
+            : 'No incoming text message found to report'
+        };
+      }
+      pressXPct = matchedTarget.xPct;
+      pressYPct = matchedTarget.yPct;
+      matchedPreview = matchedTarget.matchedText || '';
+    } else if (targetMode === 'last') {
+      const smartIncoming = action === 'report'
+        ? findMatchingMessageTarget(chatNodes, { matchKeywords: '', incomingOnly: true, screenW: w, screenH: h })
+        : null;
+      const lastTarget = smartIncoming || findLastMessageTarget(chatNodes, w, h);
       pressXPct = lastTarget.xPct;
       pressYPct = lastTarget.yPct;
+      matchedPreview = smartIncoming?.matchedText || '';
     }
 
     await this._longPress(serial, pressXPct, pressYPct, 680);
@@ -396,10 +502,48 @@ export class WhatsAppAndroidBot {
       const confirmBtn = pinNodes.find(n => n.text.trim().toLowerCase() === 'pin');
       if (confirmBtn) await this._tapNode(serial, confirmBtn);
     } else if (action === 'report') {
-      await new Promise(r => setTimeout(r, 450));
+      await new Promise(r => setTimeout(r, 500));
       const repNodes = await this._dumpNodes(serial);
-      const confirmBtn = repNodes.find(n => n.text.trim().toLowerCase() === 'report');
+      const wantBlock = reportMode === 'report_and_block' || opts.blockContact === true;
+
+      // Locate "Block contact and clear chat" checkbox directly or via nearby label row
+      let blockCb = repNodes.find(n =>
+        (n.checkable || /checkbox/i.test(n.className || '')) &&
+        /block|clear chat/i.test(`${n.text || ''} ${n.contentDesc || ''}`)
+      );
+      if (!blockCb) {
+        const blockLabel = repNodes.find(n => /block/i.test(`${n.text || ''} ${n.contentDesc || ''}`) && n.bounds?.y2 > 0);
+        if (blockLabel) {
+          blockCb = repNodes.find(n =>
+            (n.checkable || /checkbox/i.test(n.className || '')) &&
+            n.bounds.cy >= blockLabel.bounds.y1 - 24 &&
+            n.bounds.cy <= blockLabel.bounds.y2 + 24
+          ) || blockLabel;
+        }
+      }
+
+      if (blockCb) {
+        if ((wantBlock && !blockCb.checked) || (!wantBlock && blockCb.checked)) {
+          await this._tapNode(serial, blockCb);
+          await new Promise(r => setTimeout(r, 250));
+        }
+      }
+
+      const confirmBtn =
+        repNodes.find(n => {
+          const t = n.text.trim().toLowerCase();
+          return t === 'report' || (wantBlock && t.includes('report and block'));
+        }) ||
+        repNodes.find(n => /button1$/i.test(n.resourceId || ''));
       if (confirmBtn) await this._tapNode(serial, confirmBtn);
+
+      return {
+        serial,
+        action,
+        status: 'done',
+        reportMode: wantBlock ? 'report_and_block' : 'report_only',
+        reason: `${wantBlock ? 'Reported & Blocked' : 'Reported only'}${matchedPreview ? ` ("${matchedPreview.slice(0, 32)}")` : ''}`
+      };
     }
 
     return { serial, action, status: 'done' };

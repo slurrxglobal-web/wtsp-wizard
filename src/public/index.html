@@ -13,7 +13,7 @@
     <div class="titlebar-left">
       <img src="brand-icon.png" class="app-brand-img" alt="" width="18" height="18">
       <span class="app-name">Wtsp Wizard</span>
-      <span id="appVersionTag" class="version-tag">v2.2.3</span>
+      <span id="appVersionTag" class="version-tag">v2.2.4</span>
       <span class="titlebar-sep"></span>
       <span class="telemetry-pill"><strong id="activeUnitsCount">0</strong> / <span id="totalUnitsCount">0</span> online</span>
       <span id="networkStatusBadge" class="conn-pill is-online">Ready</span>
@@ -196,12 +196,20 @@
           <button type="button" id="barForwardBtn" class="btn btn-secondary btn-sm">Forward</button>
         </div>
 
+        <div class="msg-bar-group flex-report">
+          <input type="text" id="barReportKeywords" class="input-base input-sm" placeholder="Report keywords (e.g. betting, casino, scam)..." title="Leave blank to report last message, or enter comma-separated keywords to match incoming spam text">
+          <select id="barReportModeSelect" class="input-base input-xs report-mode-select" aria-label="Report action mode">
+            <option value="report_only">Report Only</option>
+            <option value="report_and_block">Report &amp; Block</option>
+          </select>
+          <button type="button" id="barSmartReportBtn" class="btn btn-danger-subtle btn-sm">Report Msg</button>
+        </div>
+
         <div class="msg-bar-group">
           <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="star">Star</button>
           <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="copy">Copy</button>
           <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="pin" data-pin="7 days">Pin (7d)</button>
           <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="share">Share</button>
-          <button type="button" class="btn btn-secondary btn-sm bar-wa-act" data-action="report">Report</button>
           <button type="button" class="btn btn-danger-subtle btn-sm bar-wa-act" data-action="delete" data-del="me">Delete (Me)</button>
           <button type="button" class="btn btn-danger-subtle btn-sm bar-wa-act" data-action="delete" data-del="everyone">Delete (All)</button>
           <button type="button" id="abortWaActionBtn" class="btn btn-secondary btn-sm" title="Stop running batch">Stop</button>
@@ -473,7 +481,8 @@
       <button type="button" class="wa-ctx-item ctx-wa-act" data-action="star" role="menuitem">Star</button>
       <button type="button" class="wa-ctx-item ctx-wa-act" data-action="share" role="menuitem">Share</button>
       <div class="wa-ctx-sep"></div>
-      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="report" role="menuitem">Report</button>
+      <button type="button" class="wa-ctx-item ctx-wa-act" data-action="report" data-report-mode="report_only" role="menuitem">Report Only</button>
+      <button type="button" class="wa-ctx-item is-danger ctx-wa-act" data-action="report" data-report-mode="report_and_block" role="menuitem">Report &amp; Block</button>
       <button type="button" class="wa-ctx-item is-danger ctx-wa-act" data-action="delete" data-del="me" role="menuitem">Delete for Me</button>
       <button type="button" class="wa-ctx-item is-danger ctx-wa-act" data-action="delete" data-del="everyone" role="menuitem">Delete for Everyone</button>
     </div>

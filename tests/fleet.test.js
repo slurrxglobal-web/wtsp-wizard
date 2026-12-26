@@ -24,7 +24,7 @@ import {
 } from '../src/core/WhatsAppAndroidBot.js';
 import { SessionManager } from '../src/core/SessionManager.js';
 import { ReportStore } from '../src/core/ReportStore.js';
-import { parseUsersList, isWhatsAppPackage, isWhatsAppLoginScreen } from '../src/core/WhatsAppAndroidBot.js';
+import { parseUsersList, isWhatsAppPackage, isWhatsAppLoginScreen, findMatchingMessageTarget } from '../src/core/WhatsAppAndroidBot.js';
 
 test('AntiBanGuard.sanitizeTarget rejects invalid inputs and formats valid ones', () => {
   assert.equal(AntiBanGuard.sanitizeTarget(''), null);
@@ -708,5 +708,99 @@ test('broadcastWhatsApp detects foreground WhatsApp/clone and auto-resolves Vivo
   assert.equal(chooserRes.summary.succeeded, 2);
   assert.deepEqual(taps[0], ['360', '1695']); // Tapped "WhatsApp Business"
   assert.deepEqual(taps[1], ['995', '2180']); // Then tapped Send
+  bridge.destroy();
+});
+
+test('WhatsAppAndroidBot smart keyword filtering skips voice/outgoing messages and supports Report Only vs Report & Block', async () => {
+  const spamChatXml = `
+    <hierarchy>
+      <node text="Online Betting Exchange Casino" resource-id="com.whatsapp:id/message_text" bounds="[80,900][800,1300]" />
+      <node text="Okay stop" resource-id="com.whatsapp:id/message_text" bounds="[320,1350][1000,1450]" />
+      <node text="" resource-id="com.whatsapp:id/status" content-desc="Read" bounds="[940,1410][980,1445]" />
+      <node text="" resource-id="com.whatsapp:id/voice_note" bounds="[80,1500][600,1600]" />
+      <node text="" resource-id="com.whatsapp:id/entry" bounds="[120,1740][900,1850]" />
+    </hierarchy>
+  `;
+  const nodes = parseUiNodes(spamChatXml);
+
+  // Should match the incoming betting message, ignoring outgoing reply & voice note
+  const hit = findMatchingMessageTarget(nodes, { matchKeywords: 'casino, betting', incomingOnly: true, screenW: 1080, screenH: 1920 });
+  assert.ok(hit);
+  assert.equal(hit.x, 440);
+  assert.equal(hit.y, 1100);
+
+  // Non-matching keywords return null cleanly
+  const miss = findMatchingMessageTarget(nodes, { matchKeywords: 'crypto, giveaway', incomingOnly: true, screenW: 1080, screenH: 1920 });
+  assert.equal(miss, null);
+
+  const bridge = new AdbFleetBridge({ adbExe: 'mock-adb', skipInit: true, disableScrcpy: true });
+  bridge.devices.set('P1', { serial: 'P1', resolution: { width: 1080, height: 1920 }, status: 'online' });
+  const bot = new WhatsAppAndroidBot(bridge);
+
+  const ops = [];
+  let stage = 0;
+  let checkboxChecked = 'false';
+  bridge.singleLongPress = async (_s, x, y) => ops.push({ op: 'lp', x: Math.round(x), y: Math.round(y) });
+  bridge.singleTap = async (_s, x, y) => ops.push({ op: 'tap', x: Math.round(x), y: Math.round(y) });
+  bridge._runAdbArgs = async (args) => {
+    if (args.includes('uiautomator')) {
+      stage++;
+      if (stage === 1) return Buffer.from(spamChatXml);
+      if (stage === 2) return Buffer.from('<hierarchy><node text="Report" content-desc="" bounds="[700,400][1000,480]" /></hierarchy>');
+      return Buffer.from(
+        `<hierarchy>
+          <node text="Block contact and clear chat" class="android.widget.CheckBox" checkable="true" checked="${checkboxChecked}" bounds="[120,900][800,980]" />
+          <node text="Report" bounds="[750,1200][950,1280]" />
+        </hierarchy>`
+      );
+    }
+    return Buffer.from('OK');
+  };
+
+  // Case 1: Keyword mismatch -> skipped without long-pressing
+  const skipRes = await bot.executeFleet({
+    action: 'report',
+    reportMode: 'report_only',
+    matchKeywords: 'giveaway',
+    targetMode: 'keyword',
+    targetSerials: ['P1'],
+    minDelay: 200,
+    maxDelay: 200
+  });
+  assert.equal(skipRes.results[0].status, 'skipped');
+  assert.equal(ops.length, 0);
+
+  // Case 2: report_only with checked=false -> taps ONLY Confirm Report (skips Block checkbox)
+  stage = 0;
+  ops.length = 0;
+  const repOnlyRes = await bot.executeFleet({
+    action: 'report',
+    reportMode: 'report_only',
+    matchKeywords: 'casino',
+    targetMode: 'keyword',
+    targetSerials: ['P1'],
+    minDelay: 200,
+    maxDelay: 200
+  });
+  assert.equal(repOnlyRes.results[0].status, 'done');
+  assert.equal(repOnlyRes.results[0].reportMode, 'report_only');
+  assert.equal(ops[0].op, 'lp');
+  assert.equal(ops.filter(o => o.op === 'tap').length, 2); // menu Report + dialog confirm Report
+
+  // Case 3: report_and_block with checked=false -> taps Block checkbox + Confirm Report
+  stage = 0;
+  ops.length = 0;
+  const repBlockRes = await bot.executeFleet({
+    action: 'report',
+    reportMode: 'report_and_block',
+    matchKeywords: 'betting',
+    targetMode: 'keyword',
+    targetSerials: ['P1'],
+    minDelay: 200,
+    maxDelay: 200
+  });
+  assert.equal(repBlockRes.results[0].status, 'done');
+  assert.equal(repBlockRes.results[0].reportMode, 'report_and_block');
+  assert.equal(ops.filter(o => o.op === 'tap').length, 3); // menu Report + Block checkbox + dialog confirm Report
   bridge.destroy();
 });
